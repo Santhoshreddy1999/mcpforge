@@ -490,6 +490,16 @@ def _labels(info: ProjectInfo) -> dict[str, str]:
     return {"app.kubernetes.io/name": info.slug, "app.kubernetes.io/component": "mcp-server"}
 
 
+def _kustomize_image(ref: str) -> dict[str, str]:
+    if "@" in ref:
+        name, _, digest = ref.partition("@")
+        return {"name": name, "digest": digest}
+    name, _, tag = ref.rpartition(":")
+    if not name or "/" in tag:
+        return {"name": ref, "newTag": "latest"}
+    return {"name": name, "newTag": tag}
+
+
 def k8s_files(info: ProjectInfo) -> dict[str, str]:
     m = info.manifest
     dep = m.deployment
@@ -699,14 +709,13 @@ def k8s_files(info: ProjectInfo) -> dict[str, str]:
                 }
             )
         )
-    repo, _, tag = info.image.rpartition(":")
     files["base/kustomization.yaml"] = to_yaml(
         {
             "apiVersion": "kustomize.config.k8s.io/v1beta1",
             "kind": "Kustomization",
             "namespace": ns,
             "resources": resources,
-            "images": [{"name": repo, "newTag": tag}],
+            "images": [_kustomize_image(info.image)],
         }
     )
     for env_name, overlay in dep.environments.items():

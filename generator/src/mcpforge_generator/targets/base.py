@@ -77,6 +77,8 @@ class GenerateOptions:
     """Absolute path the project will be checked out to; used in stdio client configurations."""
     public_url: str | None = None
     """Public MCP endpoint of a deployed instance; used in remote client configurations."""
+    image_ref: str | None = None
+    """Pushed image (``repo:tag`` or ``repo@sha256:...``) that deployment assets should run."""
 
 
 @dataclass(frozen=True)
@@ -206,6 +208,8 @@ class ProjectInfo:
 
     @property
     def image(self) -> str:
+        if self.options.image_ref:
+            return self.options.image_ref
         repo = self.manifest.deployment.image_repository or self.slug
         return f"{repo}:{self.version}"
 

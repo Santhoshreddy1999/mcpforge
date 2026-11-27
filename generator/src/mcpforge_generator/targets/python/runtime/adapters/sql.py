@@ -9,6 +9,7 @@ every session into read-only mode, so a misconfigured statement cannot modify da
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 import ssl
 from collections.abc import Mapping
@@ -21,6 +22,28 @@ from ..settings import ConfigError, require_env
 from .base import Adapter
 
 _PARAM = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_MYSQL_JSON = 245
+
+
+def _encode_json(value: Any) -> str:
+    return value if isinstance(value, str) else json.dumps(value)
+
+
+async def _init_pg_connection(conn: Any) -> None:
+    # asyncpg returns json/jsonb as text by default; tools expose them as structured values.
+    for name in ("json", "jsonb"):
+        await conn.set_type_codec(name, encoder=_encode_json, decoder=json.loads, schema="pg_catalog")
+
+
+def _decode_json_columns(row: dict[str, Any], columns: list[str]) -> dict[str, Any]:
+    for column in columns:
+        value = row.get(column)
+        if isinstance(value, (str, bytes)):
+            try:
+                row[column] = json.loads(value)
+            except ValueError:
+                pass
+    return row
 
 
 @lru_cache(maxsize=512)
@@ -159,6 +182,7 @@ class SqlDatabase(Adapter):
             command_timeout=self.statement_timeout_ms / 1000 + 5,
             server_settings=server_settings,
             timeout=10,
+            init=_init_pg_connection,
         )
 
     async def _mysql_pool(self, dsn: str) -> Any:
@@ -243,7 +267,9 @@ class SqlDatabase(Adapter):
                         if cur.lastrowid:
                             result["last_insert_id"] = cur.lastrowid
                     else:
-                        result = [dict(r) for r in await cur.fetchmany(max_rows)]
+                        rows = await cur.fetchmany(max_rows)
+                        json_columns = [d[0] for d in cur.description or () if d[1] == _MYSQL_JSON]
+                        result = [_decode_json_columns(dict(r), json_columns) for r in rows]
                     await conn.commit()
                     return result
                 except BaseException:

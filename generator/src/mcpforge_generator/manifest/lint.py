@@ -485,6 +485,8 @@ def _check_handler(
 ) -> None:
     hpath = f"{path}.handler"
     integ = m.integration(h.integration) if hasattr(h, "integration") else None
+    # Pending or disabled write tools are not generated; flipping readOnly can wait for approval.
+    ro_severity = "error" if tool is None or tool.name in {t.name for t in m.active_tools} else "warning"
     if hasattr(h, "integration") and integ is None:
         r.add("error", "unknown_integration", f"{hpath}.integration", f"Integration {h.integration!r} does not exist.")
         return
@@ -554,7 +556,7 @@ def _check_handler(
                 r.add("warning", "read_with_execute", f"{hpath}.mode", "A SELECT with mode 'execute' returns no rows.")
             if writes and isinstance(integ, SqlIntegration) and integ.read_only:
                 r.add(
-                    "error",
+                    ro_severity,
                     "write_on_read_only_integration",
                     f"{hpath}.statement",
                     f"Integration {integ.id!r} is read-only.",
@@ -581,7 +583,7 @@ def _check_handler(
             if h.operation == "aggregate" and not h.pipeline:
                 r.add("error", "missing_pipeline", f"{hpath}.pipeline", "aggregate needs a pipeline.")
             if writes and isinstance(integ, MongoIntegration) and integ.read_only:
-                r.add("error", "write_on_read_only_integration", hpath, f"Integration {integ.id!r} is read-only.")
+                r.add(ro_severity, "write_on_read_only_integration", hpath, f"Integration {integ.id!r} is read-only.")
         case RedisHandler():
             _check_refs(structured_refs([h.key, h.field, h.value]), params, hpath, r)
             writes = h.command in ("set", "delete", "incr", "expire", "hset", "lpush", "sadd")
@@ -590,7 +592,7 @@ def _check_handler(
             if h.command in ("hget", "hset") and not h.field:
                 r.add("error", "missing_field", f"{hpath}.field", f"{h.command} needs a field template.")
             if writes and isinstance(integ, RedisIntegration) and integ.read_only:
-                r.add("error", "write_on_read_only_integration", hpath, f"Integration {integ.id!r} is read-only.")
+                r.add(ro_severity, "write_on_read_only_integration", hpath, f"Integration {integ.id!r} is read-only.")
         case FilesystemHandler():
             _check_refs(structured_refs([h.path, h.content, h.query]), params, hpath, r)
             writes = h.operation in ("write_text", "append_text", "delete")
@@ -599,7 +601,7 @@ def _check_handler(
             if h.operation == "search" and h.query is None:
                 r.add("error", "missing_query", f"{hpath}.query", "search needs a query template.")
             if writes and isinstance(integ, FilesystemIntegration) and integ.read_only:
-                r.add("error", "write_on_read_only_integration", hpath, f"Integration {integ.id!r} is read-only.")
+                r.add(ro_severity, "write_on_read_only_integration", hpath, f"Integration {integ.id!r} is read-only.")
         case LlmHandler():
             _check_refs(text_refs(h.prompt) | text_refs(h.system), params, hpath, r)
         case StaticHandler():
