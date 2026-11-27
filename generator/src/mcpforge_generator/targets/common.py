@@ -19,6 +19,7 @@ import yaml
 
 from ..codegen.files import FileSet
 from ..codegen.render import render
+from ..codegen.sync import METADATA_FILE
 from ..manifest.env import EnvVarInfo, integration_prefix
 from ..manifest.io import dump_manifest
 from ..manifest.models import (
@@ -1080,7 +1081,7 @@ def readme_context(
     }
 
 
-def metadata(info: ProjectInfo, profile: LanguageProfile, manifest_text: str) -> str:
+def metadata(info: ProjectInfo, profile: LanguageProfile, manifest_text: str, files: FileSet) -> str:
     m = info.manifest
     return to_json(
         {
@@ -1108,6 +1109,8 @@ def metadata(info: ProjectInfo, profile: LanguageProfile, manifest_text: str) ->
             "integrations": [{"id": i.id, "type": i.type} for i in info.integrations],
             "scopes": info.scopes,
             "env": [{"name": v.name, "required": v.required, "secret": v.secret} for v in info.env],
+            # Hashes of the generated files, so regeneration can detect hand edits and stale files.
+            "files": {f.path: f.sha256 for f in files},
         }
     )
 
@@ -1117,7 +1120,6 @@ def add_common_files(files: FileSet, info: ProjectInfo, profile: LanguageProfile
     stack = dev_stack(info)
     clients = client_files(info, profile)
     files.add("manifest.yaml", manifest_text)
-    files.add("mcpforge.json", metadata(info, profile, manifest_text))
     files.add(".env.example", env_example(info, stack))
     for client in clients:
         if client.path not in files:
@@ -1141,3 +1143,4 @@ def add_common_files(files: FileSet, info: ProjectInfo, profile: LanguageProfile
         if not seeded:
             files.add(f"{root}/.gitkeep", "")
     files.add("README.md", render(TEMPLATES, "README.md.j2", **readme_context(info, profile, stack, clients)))
+    files.add(METADATA_FILE, metadata(info, profile, manifest_text, files))

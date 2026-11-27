@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+import yaml
 from pydantic import ValidationError
 
 from ..manifest.io import load_manifest, manifest_to_dict
@@ -67,6 +68,8 @@ def validate(source: Manifest | dict[str, Any] | str | Path) -> Validation:
         manifest = source if isinstance(source, Manifest) else load_manifest(source)
     except ValidationError as exc:
         return Validation(None, LintReport(), schema_errors(exc))
+    except (ValueError, yaml.YAMLError) as exc:
+        return Validation(None, LintReport(), [SchemaError("$", f"Manifest could not be parsed: {exc}")])
     normalized = normalize(manifest)
     return Validation(normalized, lint(normalized))
 

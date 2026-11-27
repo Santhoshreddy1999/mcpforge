@@ -17,7 +17,6 @@ from typing import Any
 import httpx2
 import jsonschema
 
-from {{ package }}.adapters.sql import compile_statement
 from {{ package }}.jsonutil import render_string, render_structured
 
 
@@ -52,6 +51,8 @@ class FakeSql(Scripted):
         self.dialect = dialect
 
     def _record(self, statement: str, args: Mapping[str, Any], **details: Any) -> dict[str, Any]:
+        from {{ package }}.adapters.sql import compile_statement  # only servers with SQL ship this adapter
+
         _, names = compile_statement(statement, self.dialect)
         missing = sorted(set(names) - set(args))
         assert not missing, f"statement references parameters that are not arguments: {missing}"
