@@ -1,0 +1,6 @@
+name: MongoDB knowledge base
+description: Search help-center articles with a weighted text index, report on feedback and stale content, and draft, publish, comment on and archive articles in MongoDB.
+category: database
+difficulty: intermediate
+order: 40
+tags: [mongodb, nosql, knowledge-base, documentation]

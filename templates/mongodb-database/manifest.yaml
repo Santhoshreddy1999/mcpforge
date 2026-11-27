@@ -1,0 +1,1285 @@
+# Knowledge base on MongoDB: search, read and maintain help-center articles.
+#
+# The server talks to one MongoDB database through KB_DB_URI. Read tools are active
+# immediately; every write tool starts with `approval.status: pending` and is not
+# registered until a reviewer approves it in MCPForge (or you change it here).
+#
+# Locally, `docker compose up` starts MongoDB with the articles below and the
+# indexes declared under devFixtures.mongoIndexes (the text index powers
+# search_articles).
+
+apiVersion: mcpforge.dev/v1
+kind: MCPServer
+metadata:
+  name: knowledge-base-mongo
+  displayName: Knowledge base (MongoDB)
+  description: >-
+    Help-center articles for Beacon, an uptime monitoring service, stored in MongoDB:
+    full-text search, category and feedback reports, stale-content checks, and
+    reviewed tools to draft, publish, archive and comment on articles.
+  version: 0.1.0
+  domain: Customer support
+  tags: [mongodb, knowledge-base, documentation]
+
+runtime:
+  language: python
+  transports: [stdio, streamable-http]
+
+auth:
+  type: api_key
+
+integrations:
+  - id: kb_db
+    type: mongodb
+    name: Knowledge base database
+    description: Help-center database. Use a user with read access only until write tools are approved.
+    database: knowledge_base
+    readOnly: false
+
+tools:
+  - name: search_articles
+    title: Search articles
+    description: >-
+      Full-text search over article titles, summaries, bodies and tags, best matches
+      first. Use this before answering a product question so the answer can cite an
+      article.
+    operation: read
+    tags: [search]
+    input:
+      type: object
+      properties:
+        query:
+          type: string
+          minLength: 2
+          maxLength: 200
+          description: Words to search for, for example "custom domain certificate".
+        category:
+          type: string
+          enum: [getting-started, monitors, alerts, status-pages, billing, security]
+          description: Only search one category.
+        status:
+          type: string
+          enum: [published, draft, archived]
+          default: published
+          description: Article status to search. Customers only ever see published articles.
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 20
+          default: 5
+          description: Maximum number of articles to return.
+      required: [query]
+    output:
+      type: array
+      items:
+        type: object
+        properties:
+          slug: { type: string }
+          title: { type: string }
+          summary: { type: string }
+          category: { type: string }
+          relevance: { type: number, description: Text-search score; higher is a better match. }
+          updated_at: { type: string, format: date-time }
+    handler:
+      type: mongo
+      integration: kb_db
+      collection: articles
+      operation: aggregate
+      pipeline:
+        - $match:
+            $text: { $search: '{query}' }
+            status: '{status}'
+            category: '{category}'
+        - $addFields:
+            relevance: { $round: [{ $meta: textScore }, 2] }
+        - $sort: { relevance: -1, views: -1 }
+        - $project: { _id: 0, slug: 1, title: 1, summary: 1, category: 1, relevance: 1, updated_at: 1 }
+      limit: '{limit}'
+    tests:
+      - name: returns_ranked_matches
+        input: { query: custom domain }
+        mock:
+          documents:
+            - slug: custom-domain-for-status-page
+              title: Use a custom domain for your status page
+              summary: Serve your status page from status.yourcompany.com with an automatic TLS certificate.
+              category: status-pages
+              relevance: 6.2
+              updated_at: '2026-10-28T14:00:00Z'
+        expect:
+          result:
+            - slug: custom-domain-for-status-page
+              relevance: 6.2
+
+  - name: list_articles
+    title: List articles
+    description: Lists articles, most recently updated first, filtered by status, category, tag or author.
+    operation: read
+    tags: [browse]
+    input:
+      type: object
+      properties:
+        status:
+          type: string
+          enum: [published, draft, archived]
+          default: published
+          description: Only articles with this status.
+        category:
+          type: string
+          enum: [getting-started, monitors, alerts, status-pages, billing, security]
+          description: Only articles in this category.
+        tag:
+          type: string
+          maxLength: 30
+          description: Only articles with this tag, for example "ssl".
+        author_email:
+          type: string
+          format: email
+          description: Only articles written by this person.
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 25
+          description: Maximum number of articles to return.
+    output:
+      type: array
+      items:
+        type: object
+        properties:
+          slug: { type: string }
+          title: { type: string }
+          category: { type: string }
+          tags: { type: array, items: { type: string } }
+          status: { type: string }
+          author: { type: object, properties: { name: { type: string }, email: { type: string } } }
+          views: { type: integer }
+          updated_at: { type: string, format: date-time }
+    handler:
+      type: mongo
+      integration: kb_db
+      collection: articles
+      operation: find
+      filter:
+        status: '{status}'
+        category: '{category}'
+        tags: '{tag}'
+        author.email: '{author_email}'
+      projection: { _id: 0, slug: 1, title: 1, category: 1, tags: 1, status: 1, author: 1, views: 1, updated_at: 1 }
+      sort: { updated_at: -1 }
+      limit: '{limit}'
+    tests:
+      - name: lists_one_category
+        input: { category: billing }
+        mock:
+          documents:
+            - { slug: change-plan-or-billing-cycle, title: Change your plan or billing cycle, category: billing, status: published }
+        expect:
+          result:
+            - slug: change-plan-or-billing-cycle
+
+  - name: get_article
+    title: Get article
+    description: Returns one article by its slug, including the full Markdown body and feedback counts.
+    operation: read
+    tags: [browse]
+    input:
+      type: object
+      properties:
+        slug:
+          type: string
+          pattern: '^[a-z0-9]+(?:-[a-z0-9]+)*$'
+          maxLength: 80
+          description: The article's URL name, for example "create-your-first-monitor".
+      required: [slug]
+    output:
+      type: object
+      properties:
+        slug: { type: string }
+        title: { type: string }
+        summary: { type: string }
+        body: { type: string }
+        category: { type: string }
+        tags: { type: array, items: { type: string } }
+        status: { type: string }
+        author: { type: object, properties: { name: { type: string }, email: { type: string } } }
+        published_at: { type: string, format: date-time, description: Null while the article is a draft. }
+        updated_at: { type: string, format: date-time }
+        views: { type: integer }
+        feedback: { type: object, properties: { helpful: { type: integer }, not_helpful: { type: integer } } }
+    handler:
+      type: mongo
+      integration: kb_db
+      collection: articles
+      operation: find_one
+      filter: { slug: '{slug}' }
+      projection: { _id: 0, comments: 0 }
+    tests:
+      - name: returns_the_article
+        input: { slug: create-your-first-monitor }
+        mock:
+          documents:
+            - { slug: create-your-first-monitor, title: Create your first monitor, status: published }
+        expect: { slug: create-your-first-monitor, status: published }
+      - name: unknown_slug_is_an_error
+        input: { slug: no-such-article }
+        mock:
+          documents: []
+        expectError: true
+
+  - name: list_comments
+    title: List comments
+    description: Reader comments on one article, oldest first.
+    operation: read
+    tags: [feedback]
+    input:
+      type: object
+      properties:
+        slug:
+          type: string
+          pattern: '^[a-z0-9]+(?:-[a-z0-9]+)*$'
+          maxLength: 80
+          description: The article's URL name, for example "create-your-first-monitor".
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 200
+          default: 50
+          description: Maximum number of comments to return.
+      required: [slug]
+    output:
+      type: array
+      items:
+        type: object
+        properties:
+          author: { type: string }
+          body: { type: string }
+          posted_at: { type: string, format: date-time }
+    handler:
+      type: mongo
+      integration: kb_db
+      collection: articles
+      operation: aggregate
+      pipeline:
+        - $match: { slug: '{slug}' }
+        - $unwind: $comments
+        - $replaceWith: $comments
+        - $sort: { posted_at: 1 }
+        - $project: { _id: 0, author: 1, body: 1, posted_at: 1 }
+      limit: '{limit}'
+    tests:
+      - name: returns_comments
+        input: { slug: create-your-first-monitor }
+        mock:
+          documents:
+            - { author: Priya N., body: 'Is there a way to check from one region only?', posted_at: '2026-09-20T08:12:00Z' }
+        expect:
+          result:
+            - author: Priya N.
+
+  - name: category_overview
+    title: Category overview
+    description: Published articles per category with total views, the share of helpful votes and the latest update.
+    operation: read
+    tags: [reports]
+    input:
+      type: object
+      properties: {}
+    output:
+      type: array
+      items:
+        type: object
+        properties:
+          category: { type: string }
+          articles: { type: integer }
+          views: { type: integer }
+          helpful_ratio: { type: number, description: Helpful votes divided by all votes (0 to 1); null without votes. }
+          last_updated: { type: string, format: date-time }
+    handler:
+      type: mongo
+      integration: kb_db
+      collection: articles
+      operation: aggregate
+      pipeline:
+        - $match: { status: published }
+        - $group:
+            _id: $category
+            articles: { $sum: 1 }
+            views: { $sum: $views }
+            helpful: { $sum: $feedback.helpful }
+            not_helpful: { $sum: $feedback.not_helpful }
+            last_updated: { $max: $updated_at }
+        - $project:
+            _id: 0
+            category: $_id
+            articles: 1
+            views: 1
+            last_updated: 1
+            helpful_ratio:
+              $cond:
+                - $gt: [{ $add: [$helpful, $not_helpful] }, 0]
+                - $round: [{ $divide: [$helpful, { $add: [$helpful, $not_helpful] }] }, 2]
+                - null
+        - $sort: { articles: -1, category: 1 }
+    tests:
+      - name: summarises_categories
+        input: {}
+        mock:
+          documents:
+            - { category: monitors, articles: 3, views: 6215, helpful_ratio: 0.94, last_updated: '2026-10-02T09:15:00Z' }
+        expect:
+          result:
+            - category: monitors
+
+  - name: feedback_report
+    title: Feedback report
+    description: >-
+      Published articles ranked from least to most helpful according to reader votes.
+      Articles with fewer votes than min_votes are left out because their ratio is not
+      meaningful yet.
+    operation: read
+    tags: [reports, feedback]
+    input:
+      type: object
+      properties:
+        category:
+          type: string
+          enum: [getting-started, monitors, alerts, status-pages, billing, security]
+          description: Only articles in this category.
+        min_votes:
+          type: integer
+          minimum: 1
+          maximum: 1000
+          default: 20
+          description: Leave out articles with fewer votes than this.
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 50
+          default: 10
+          description: Maximum number of articles to return.
+    output:
+      type: array
+      items:
+        type: object
+        properties:
+          slug: { type: string }
+          title: { type: string }
+          category: { type: string }
+          votes: { type: integer }
+          helpful_ratio: { type: number }
+          updated_at: { type: string, format: date-time }
+    handler:
+      type: mongo
+      integration: kb_db
+      collection: articles
+      operation: aggregate
+      pipeline:
+        - $match: { status: published, category: '{category}' }
+        - $addFields:
+            votes: { $add: [$feedback.helpful, $feedback.not_helpful] }
+        - $match: { votes: { $gte: '{min_votes}' } }
+        - $addFields:
+            helpful_ratio: { $round: [{ $divide: [$feedback.helpful, $votes] }, 2] }
+        - $sort: { helpful_ratio: 1, votes: -1 }
+        - $project: { _id: 0, slug: 1, title: 1, category: 1, votes: 1, helpful_ratio: 1, updated_at: 1 }
+      limit: '{limit}'
+    tests:
+      - name: least_helpful_first
+        input: { min_votes: 50 }
+        mock:
+          documents:
+            - { slug: download-invoices, title: Download invoices and update billing details, category: billing, votes: 113, helpful_ratio: 0.77 }
+        expect:
+          result:
+            - slug: download-invoices
+
+  - name: popular_tags
+    title: Popular tags
+    description: Tags used on published articles, by number of articles and views.
+    operation: read
+    tags: [reports]
+    input:
+      type: object
+      properties:
+        category:
+          type: string
+          enum: [getting-started, monitors, alerts, status-pages, billing, security]
+          description: Only count tags of articles in this category.
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 20
+          description: Maximum number of tags to return.
+    output:
+      type: array
+      items:
+        type: object
+        properties:
+          tag: { type: string }
+          articles: { type: integer }
+          views: { type: integer }
+    handler:
+      type: mongo
+      integration: kb_db
+      collection: articles
+      operation: aggregate
+      pipeline:
+        - $match: { status: published, category: '{category}' }
+        - $unwind: $tags
+        - $group: { _id: $tags, articles: { $sum: 1 }, views: { $sum: $views } }
+        - $sort: { articles: -1, views: -1, _id: 1 }
+        - $project: { _id: 0, tag: $_id, articles: 1, views: 1 }
+      limit: '{limit}'
+    tests:
+      - name: counts_tags
+        input: {}
+        mock:
+          documents:
+            - { tag: alerts, articles: 2, views: 5620 }
+        expect:
+          result:
+            - tag: alerts
+
+  - name: stale_articles
+    title: Stale articles
+    description: Published articles that have not been updated for a number of days, oldest first.
+    operation: read
+    tags: [reports, maintenance]
+    input:
+      type: object
+      properties:
+        days:
+          type: integer
+          minimum: 7
+          maximum: 1095
+          default: 180
+          description: Articles not updated for at least this many days are considered stale.
+        category:
+          type: string
+          enum: [getting-started, monitors, alerts, status-pages, billing, security]
+          description: Only articles in this category.
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 25
+          description: Maximum number of articles to return.
+    output:
+      type: array
+      items:
+        type: object
+        properties:
+          slug: { type: string }
+          title: { type: string }
+          category: { type: string }
+          views: { type: integer }
+          updated_at: { type: string, format: date-time }
+    handler:
+      type: mongo
+      integration: kb_db
+      collection: articles
+      operation: find
+      filter:
+        status: published
+        category: '{category}'
+        $expr:
+          $lt: [$updated_at, { $dateSubtract: { startDate: $$NOW, unit: day, amount: '{days}' } }]
+      projection: { _id: 0, slug: 1, title: 1, category: 1, views: 1, updated_at: 1 }
+      sort: { updated_at: 1 }
+      limit: '{limit}'
+    tests:
+      - name: finds_old_articles
+        input: { days: 200 }
+        mock:
+          documents:
+            - { slug: invite-your-team, title: Invite your team, category: getting-started, views: 1980, updated_at: '2026-03-02T09:00:00Z' }
+        expect:
+          result:
+            - slug: invite-your-team
+
+  - name: create_article
+    title: Create article draft
+    description: >-
+      Creates a new article as a draft. Drafts are invisible to customers until
+      publish_article is called.
+    operation: write
+    tags: [editing]
+    access: { scopes: ['kb:write'] }
+    approval: { status: pending }
+    input:
+      type: object
+      properties:
+        slug:
+          type: string
+          pattern: '^[a-z0-9]+(?:-[a-z0-9]+)*$'
+          minLength: 3
+          maxLength: 80
+          description: URL name in lowercase words separated by hyphens, for example "export-uptime-reports".
+        title:
+          type: string
+          minLength: 5
+          maxLength: 120
+          description: Article title. Start with a verb for tasks, for example "Set up escalation policies".
+        summary:
+          type: string
+          minLength: 20
+          maxLength: 300
+          description: One or two sentences shown in search results.
+        body:
+          type: string
+          minLength: 50
+          maxLength: 50000
+          description: Article text in Markdown.
+        category:
+          type: string
+          enum: [getting-started, monitors, alerts, status-pages, billing, security]
+          description: Help-center section the article belongs to.
+        tags:
+          type: array
+          items: { type: string, pattern: '^[a-z0-9-]{2,30}$' }
+          maxItems: 8
+          uniqueItems: true
+          default: []
+          description: Two to five lowercase tags, for example ["alerts", "slack"].
+        author_name: { type: string, minLength: 2, maxLength: 80, description: Name of the person writing the article. }
+        author_email: { type: string, format: email, description: Email address of the author. }
+      required: [slug, title, summary, body, category, author_name, author_email]
+    output:
+      type: object
+      properties:
+        inserted_id: { type: string }
+    handler:
+      type: mongo
+      integration: kb_db
+      collection: articles
+      operation: insert_one
+      document:
+        slug: '{slug}'
+        title: '{title}'
+        summary: '{summary}'
+        body: '{body}'
+        category: '{category}'
+        tags: '{tags}'
+        status: draft
+        author: { name: '{author_name}', email: '{author_email}' }
+        published_at: null
+        created_at: '{$now}'
+        created_by: '{$principal}'
+        updated_at: '{$now}'
+        views: 0
+        feedback: { helpful: 0, not_helpful: 0 }
+        comments: []
+    tests:
+      - name: creates_a_draft
+        input:
+          slug: export-uptime-reports
+          title: Export uptime reports
+          summary: Download monthly uptime reports as CSV or PDF for your customers and auditors.
+          body: Open **Reports**, choose a monitor and a month, then select **Export**. CSV contains one row per check.
+          category: monitors
+          author_name: Ines Duarte
+          author_email: ines@beacon.example
+        mock:
+          result: { inserted_id: 6750a1f2c3d4e5f6a7b8c9d0 }
+        expect:
+          inserted_id: 6750a1f2c3d4e5f6a7b8c9d0
+      - name: rejects_an_invalid_slug
+        input:
+          slug: Export Reports
+          title: Export uptime reports
+          summary: Download monthly uptime reports as CSV or PDF for your customers and auditors.
+          body: Open **Reports**, choose a monitor and a month, then select **Export**. CSV contains one row per check.
+          category: monitors
+          author_name: Ines Duarte
+          author_email: ines@beacon.example
+        expectError: true
+
+  - name: update_article
+    title: Update article
+    description: >-
+      Changes the title, summary, body, category or tags of an article. Only the fields
+      you pass are changed; the rest stay as they are.
+    operation: write
+    tags: [editing]
+    access: { scopes: ['kb:write'] }
+    approval: { status: pending }
+    input:
+      type: object
+      properties:
+        slug:
+          type: string
+          pattern: '^[a-z0-9]+(?:-[a-z0-9]+)*$'
+          maxLength: 80
+          description: The article's URL name, for example "create-your-first-monitor".
+        title: { type: string, minLength: 5, maxLength: 120, description: New title. }
+        summary: { type: string, minLength: 20, maxLength: 300, description: New summary. }
+        body: { type: string, minLength: 50, maxLength: 50000, description: New Markdown body; replaces the whole body. }
+        category:
+          type: string
+          enum: [getting-started, monitors, alerts, status-pages, billing, security]
+          description: New category.
+        tags:
+          type: array
+          items: { type: string, pattern: '^[a-z0-9-]{2,30}$' }
+          maxItems: 8
+          uniqueItems: true
+          description: New tags; replaces the existing tags.
+      required: [slug]
+    output:
+      type: object
+      properties:
+        matched: { type: integer }
+        modified: { type: integer }
+    handler:
+      type: mongo
+      integration: kb_db
+      collection: articles
+      operation: update_one
+      requireMatch: true
+      filter: { slug: '{slug}' }
+      update:
+        $set:
+          title: '{title}'
+          summary: '{summary}'
+          body: '{body}'
+          category: '{category}'
+          tags: '{tags}'
+          updated_at: '{$now}'
+          updated_by: '{$principal}'
+    tests:
+      - name: updates_the_summary
+        input: { slug: invite-your-team, summary: 'Add teammates, choose their role and resend or revoke invitations.' }
+        mock:
+          result: { matched: 1, modified: 1 }
+        expect: { modified: 1 }
+      - name: unknown_article_is_an_error
+        input: { slug: no-such-article, title: Something new }
+        mock:
+          result: { matched: 0, modified: 0 }
+        expectError: true
+
+  - name: publish_article
+    title: Publish article
+    description: Makes a draft (or archived) article visible to customers and records when it was published.
+    operation: write
+    tags: [editing]
+    access: { scopes: ['kb:write'] }
+    approval: { status: pending }
+    input:
+      type: object
+      properties:
+        slug:
+          type: string
+          pattern: '^[a-z0-9]+(?:-[a-z0-9]+)*$'
+          maxLength: 80
+          description: The article's URL name, for example "create-your-first-monitor".
+      required: [slug]
+    output:
+      type: object
+      properties:
+        matched: { type: integer }
+        modified: { type: integer }
+    handler:
+      type: mongo
+      integration: kb_db
+      collection: articles
+      operation: update_one
+      requireMatch: true
+      filter:
+        slug: '{slug}'
+        status: { $ne: published }
+      update:
+        $set:
+          status: published
+          published_at: '{$now}'
+          published_by: '{$principal}'
+          updated_at: '{$now}'
+    tests:
+      - name: publishes_a_draft
+        input: { slug: single-sign-on-saml }
+        mock:
+          result: { matched: 1, modified: 1 }
+        expect: { modified: 1 }
+      - name: already_published_is_an_error
+        input: { slug: create-your-first-monitor }
+        mock:
+          result: { matched: 0, modified: 0 }
+        expectError: true
+
+  - name: archive_article
+    title: Archive article
+    description: Hides an article from customers without deleting it. Archived articles can be published again.
+    operation: write
+    tags: [editing]
+    access: { scopes: ['kb:write'] }
+    approval: { status: pending }
+    input:
+      type: object
+      properties:
+        slug:
+          type: string
+          pattern: '^[a-z0-9]+(?:-[a-z0-9]+)*$'
+          maxLength: 80
+          description: The article's URL name, for example "create-your-first-monitor".
+      required: [slug]
+    output:
+      type: object
+      properties:
+        matched: { type: integer }
+        modified: { type: integer }
+    handler:
+      type: mongo
+      integration: kb_db
+      collection: articles
+      operation: update_one
+      requireMatch: true
+      filter:
+        slug: '{slug}'
+        status: { $ne: archived }
+      update:
+        $set:
+          status: archived
+          archived_at: '{$now}'
+          archived_by: '{$principal}'
+    tests:
+      - name: archives_an_article
+        input: { slug: invite-your-team }
+        mock:
+          result: { matched: 1, modified: 1 }
+        expect: { modified: 1 }
+
+  - name: add_comment
+    title: Add comment
+    description: Adds a reader comment to a published article.
+    operation: write
+    tags: [feedback]
+    access: { scopes: ['kb:write'] }
+    approval: { status: pending }
+    input:
+      type: object
+      properties:
+        slug:
+          type: string
+          pattern: '^[a-z0-9]+(?:-[a-z0-9]+)*$'
+          maxLength: 80
+          description: The article's URL name, for example "create-your-first-monitor".
+        author:
+          type: string
+          minLength: 2
+          maxLength: 80
+          description: Display name shown next to the comment.
+        body: { type: string, minLength: 2, maxLength: 2000, description: Comment text. }
+      required: [slug, author, body]
+    output:
+      type: object
+      properties:
+        matched: { type: integer }
+        modified: { type: integer }
+    handler:
+      type: mongo
+      integration: kb_db
+      collection: articles
+      operation: update_one
+      requireMatch: true
+      filter: { slug: '{slug}', status: published }
+      update:
+        $push:
+          comments:
+            author: '{author}'
+            body: '{body}'
+            posted_at: '{$now}'
+            posted_by: '{$principal}'
+    tests:
+      - name: adds_a_comment
+        input: { slug: escalation-policies, author: Sam K., body: 'Can a policy page the same person twice?' }
+        mock:
+          result: { matched: 1, modified: 1 }
+        expect: { modified: 1 }
+
+  - name: record_feedback
+    title: Record feedback
+    description: Records whether a reader found a published article helpful.
+    operation: write
+    tags: [feedback]
+    access: { scopes: ['kb:write'] }
+    approval: { status: pending }
+    input:
+      type: object
+      properties:
+        slug:
+          type: string
+          pattern: '^[a-z0-9]+(?:-[a-z0-9]+)*$'
+          maxLength: 80
+          description: The article's URL name, for example "create-your-first-monitor".
+        vote:
+          type: string
+          enum: [helpful, not_helpful]
+          description: Whether the article answered the reader's question.
+      required: [slug, vote]
+    output:
+      type: object
+      properties:
+        matched: { type: integer }
+        modified: { type: integer }
+    handler:
+      type: mongo
+      integration: kb_db
+      collection: articles
+      operation: update_one
+      requireMatch: true
+      filter: { slug: '{slug}', status: published }
+      update:
+        $inc: { 'feedback.{vote}': 1 }
+    tests:
+      - name: counts_a_helpful_vote
+        input: { slug: slack-and-teams-alerts, vote: helpful }
+        mock:
+          result: { matched: 1, modified: 1 }
+        expect: { modified: 1 }
+      - name: draft_articles_cannot_be_rated
+        input: { slug: single-sign-on-saml, vote: helpful }
+        mock:
+          result: { matched: 0, modified: 0 }
+        expectError: true
+
+  - name: delete_article
+    title: Delete archived article
+    description: >-
+      Permanently deletes an article, including its comments and feedback. Only
+      archived articles can be deleted; archive the article first.
+    operation: destructive
+    tags: [editing]
+    access: { scopes: ['kb:write'] }
+    approval: { status: pending }
+    annotations: { destructiveHint: true }
+    input:
+      type: object
+      properties:
+        slug:
+          type: string
+          pattern: '^[a-z0-9]+(?:-[a-z0-9]+)*$'
+          maxLength: 80
+          description: The article's URL name, for example "create-your-first-monitor".
+      required: [slug]
+    output:
+      type: object
+      properties:
+        deleted: { type: integer }
+    handler:
+      type: mongo
+      integration: kb_db
+      collection: articles
+      operation: delete_one
+      requireMatch: true
+      filter: { slug: '{slug}', status: archived }
+    tests:
+      - name: deletes_an_archived_article
+        input: { slug: api-v1-migration }
+        mock:
+          result: { deleted: 1 }
+        expect: { deleted: 1 }
+      - name: published_articles_are_not_deleted
+        input: { slug: create-your-first-monitor }
+        mock:
+          result: { deleted: 0 }
+        expectError: true
+
+resources:
+  - uri: kb://style-guide
+    name: style_guide
+    title: Writing style guide
+    description: 'How help-center articles are written: structure, tone, formatting and naming.'
+    mimeType: text/markdown
+    handler:
+      type: static
+      value: |
+        # Beacon help-center style guide
+
+        ## Structure
+        - Title: start with a verb for tasks ("Set up escalation policies"), use a noun phrase for reference pages.
+        - Summary: one or two sentences that say what the reader can do after reading. It appears in search results.
+        - Body: a short introduction, then numbered steps for tasks or short sections for reference material.
+        - End with what happens next or where to go if something did not work.
+
+        ## Tone
+        - Write to the reader as "you". Write about Beacon as "Beacon", not "we".
+        - Plain words, short sentences. Explain a term the first time it appears.
+        - No blame: "If the check fails" rather than "If you configured it wrong".
+
+        ## Formatting
+        - Interface labels in bold, exactly as they appear: **Monitors**, **New monitor**.
+        - Values the reader types in backticks: `status.example.com`.
+        - One idea per paragraph. Prefer a list once there are three or more items.
+
+        ## Naming
+        - Slugs are lowercase words separated by hyphens and describe the task: `custom-domain-for-status-page`.
+        - Use the categories getting-started, monitors, alerts, status-pages, billing and security.
+        - Two to five tags per article, lowercase, singular where possible.
+
+  - uri: kb://articles/{slug}
+    name: article
+    title: Article
+    description: One article as JSON with its Markdown body, category, tags, status and last update.
+    mimeType: application/json
+    handler:
+      type: mongo
+      integration: kb_db
+      collection: articles
+      operation: find_one
+      filter: { slug: '{slug}' }
+      projection: { _id: 0, slug: 1, title: 1, summary: 1, body: 1, category: 1, tags: 1, status: 1, updated_at: 1 }
+
+  - uri: kb://categories
+    name: categories
+    title: Categories
+    description: Article categories with the number of published articles in each.
+    mimeType: application/json
+    handler:
+      type: mongo
+      integration: kb_db
+      collection: articles
+      operation: aggregate
+      pipeline:
+        - $match: { status: published }
+        - $group: { _id: $category, articles: { $sum: 1 } }
+        - $sort: { _id: 1 }
+        - $project: { _id: 0, category: $_id, articles: 1 }
+
+prompts:
+  - name: answer_from_kb
+    title: Answer from the knowledge base
+    description: Answers a question using only published help-center articles and cites them.
+    arguments:
+      - name: question
+        description: The question to answer, in the asker's words.
+        required: true
+      - name: audience
+        description: Who is asking, which sets the level of detail.
+        default: a customer
+    messages:
+      - role: user
+        content: |
+          Answer this question for {{audience}}:
+
+          "{{question}}"
+
+          1. Call search_articles with the key words of the question. Try one or two other phrasings if nothing relevant comes back.
+          2. Read the best matches with get_article before answering; summaries are not enough.
+          3. Answer in a few sentences or numbered steps, using the interface labels from the articles.
+          4. End with the titles of the articles you used and their slugs.
+
+          If no published article answers the question, say so plainly and do not guess. Suggest what article is missing.
+
+  - name: draft_article
+    title: Draft a new article
+    description: Writes a new article that follows the style guide, ready to save with create_article.
+    arguments:
+      - name: topic
+        description: What the article should explain.
+        required: true
+      - name: category
+        description: One of getting-started, monitors, alerts, status-pages, billing or security.
+        required: true
+      - name: audience
+        description: Who the article is for.
+        default: customers who are new to Beacon
+    messages:
+      - role: user
+        content: |
+          Draft a help-center article about "{{topic}}" in the {{category}} category, written for {{audience}}.
+
+          First read the style guide resource (kb://style-guide), then call search_articles to check that the topic is not already covered. If an existing article covers it, propose changes to that article with update_article instead.
+
+          Return a slug, title, summary (one or two sentences), two to five tags and the Markdown body. Mark anything you are unsure about with "TODO:" so a reviewer can check it, and do not invent features, limits or prices. Save it with create_article only after the user confirms.
+
+  - name: content_audit
+    title: Content audit
+    description: Finds articles that need attention and proposes a prioritised list of fixes.
+    arguments:
+      - name: category
+        description: A category to focus on.
+        default: all categories
+    messages:
+      - role: user
+        content: |
+          Audit the help-center articles for {{category}}. Today is {{$today}}.
+
+          1. Call category_overview to see where readers spend their time.
+          2. Call feedback_report to find the least helpful articles and stale_articles to find content that has not been updated for six months.
+          3. For the five most important problems, read the article with get_article and its comments with list_comments.
+
+          Return a table of article, problem (unhelpful, outdated, missing information, confusing) and the concrete change you recommend, most important first. Weigh problems by views. Do not change any article yourself.
+
+devFixtures:
+  mongo:
+    kb_db:
+      articles:
+        - slug: create-your-first-monitor
+          title: Create your first monitor
+          summary: Add an HTTP monitor, choose a check interval and get alerted when your site goes down.
+          body: |
+            A monitor checks one URL on a schedule and records whether it responded as expected.
+
+            1. Open **Monitors** and select **New monitor**.
+            2. Choose **HTTP(S)**, paste the URL and pick a check interval. Free plans check every 5 minutes; paid plans can check every 30 seconds.
+            3. Under **Alerting**, choose who is notified. By default the person who created the monitor gets an email.
+            4. Select **Create**. The first check runs immediately.
+
+            A monitor is marked **down** after two consecutive failed checks from different regions, so a single network blip does not wake anyone up.
+          category: getting-started
+          tags: [monitors, setup, http]
+          status: published
+          author: { name: Ines Duarte, email: ines@beacon.example }
+          published_at: { $date: '2026-03-02T09:00:00Z' }
+          updated_at: { $date: '2026-09-14T10:30:00Z' }
+          views: 4210
+          feedback: { helpful: 182, not_helpful: 9 }
+          comments:
+            - author: Priya N.
+              body: Is there a way to check from one region only?
+              posted_at: { $date: '2026-09-20T08:12:00Z' }
+              posted_by: priya@customer.example
+            - author: Ines Duarte
+              body: Yes, under Monitor settings > Regions. Single-region monitors alert on the first failed check.
+              posted_at: { $date: '2026-09-20T10:03:00Z' }
+              posted_by: ines@beacon.example
+        - slug: invite-your-team
+          title: Invite your team
+          summary: Add teammates, choose their role and control who can change monitors and status pages.
+          body: |
+            Open **Settings > Team** and select **Invite**. Enter one or more email addresses and choose a role:
+
+            - **Owner**: everything, including billing and deleting the account. Every account has at least one owner.
+            - **Admin**: everything except billing.
+            - **Editor**: create and change monitors, alerts and status pages.
+            - **Viewer**: see monitors and incidents without changing anything.
+
+            Invitations expire after 7 days. You can resend or revoke a pending invitation from the same page.
+          category: getting-started
+          tags: [team, roles, permissions]
+          status: published
+          author: { name: Malik Osei, email: malik@beacon.example }
+          published_at: { $date: '2026-03-02T09:00:00Z' }
+          updated_at: { $date: '2026-03-02T09:00:00Z' }
+          views: 1980
+          feedback: { helpful: 64, not_helpful: 11 }
+          comments: []
+        - slug: http-monitor-settings
+          title: HTTP monitor settings explained
+          summary: Timeouts, expected status codes, keyword checks, custom headers and redirects.
+          body: |
+            - **Timeout**: how long Beacon waits for a response. The default is 10 seconds; the maximum is 30.
+            - **Expected status codes**: by default any 2xx or 3xx response counts as up. Add ranges such as `200-299,401` for endpoints that require login.
+            - **Keyword**: the check fails if the response body does not contain (or does contain) this text.
+            - **Headers**: send custom headers, for example an `Authorization` header for a health endpoint. Header values are stored encrypted.
+            - **Follow redirects**: on by default, up to 5 hops.
+          category: monitors
+          tags: [http, timeouts, keywords, headers]
+          status: published
+          author: { name: Ines Duarte, email: ines@beacon.example }
+          published_at: { $date: '2026-03-10T11:00:00Z' }
+          updated_at: { $date: '2026-10-02T09:15:00Z' }
+          views: 3105
+          feedback: { helpful: 140, not_helpful: 12 }
+          comments: []
+        - slug: ssl-certificate-expiry
+          title: Get warned before SSL certificates expire
+          summary: Beacon checks the certificate of every HTTPS monitor and warns 30, 14 and 3 days before it expires.
+          body: |
+            Certificate checks are included with every HTTPS monitor; there is nothing to turn on.
+
+            Beacon sends a warning 30, 14 and 3 days before the certificate expires, and an alert when the certificate is expired, revoked or does not match the hostname. Warnings go to the same people as the monitor's alerts.
+
+            To change the warning days, open the monitor and select **Settings > Certificate**.
+          category: monitors
+          tags: [ssl, tls, certificates]
+          status: published
+          author: { name: Hannah Weber, email: hannah@beacon.example }
+          published_at: { $date: '2026-04-01T08:00:00Z' }
+          updated_at: { $date: '2026-04-01T08:00:00Z' }
+          views: 2250
+          feedback: { helpful: 98, not_helpful: 3 }
+          comments: []
+        - slug: escalation-policies
+          title: Set up escalation policies
+          summary: Notify the on-call person first and escalate to the whole team if nobody acknowledges the alert.
+          body: |
+            An escalation policy is a list of steps. Each step notifies people or a schedule and waits before moving to the next step.
+
+            1. Open **Alerts > Escalation policies** and select **New policy**.
+            2. Add a first step that notifies the on-call schedule.
+            3. Add a second step, for example the whole team after 10 minutes.
+            4. Assign the policy to monitors under **Monitor settings > Alerting**.
+
+            Acknowledging an alert stops the escalation. Resolving the incident sends a recovery message to everyone who was notified.
+          category: alerts
+          tags: [alerts, on-call, escalation]
+          status: published
+          author: { name: Malik Osei, email: malik@beacon.example }
+          published_at: { $date: '2026-04-15T10:00:00Z' }
+          updated_at: { $date: '2026-08-21T16:45:00Z' }
+          views: 1730
+          feedback: { helpful: 77, not_helpful: 15 }
+          comments:
+            - author: Dana L.
+              body: The 10 minute example is a good default. Could you add one for business hours only?
+              posted_at: { $date: '2026-08-25T13:20:00Z' }
+              posted_by: dana@customer.example
+        - slug: slack-and-teams-alerts
+          title: Send alerts to Slack or Microsoft Teams
+          summary: Connect a channel, choose which monitors post there and send a test message.
+          body: |
+            1. Open **Integrations** and select **Slack** or **Microsoft Teams**.
+            2. Sign in and choose the channel. Beacon only posts to the channel you choose.
+            3. Pick the monitors or tags that post to this channel.
+            4. Select **Send test alert** to check that the message arrives.
+
+            Messages include the monitor name, the failing regions and buttons to acknowledge or open the incident.
+          category: alerts
+          tags: [slack, teams, integrations, alerts]
+          status: published
+          author: { name: Hannah Weber, email: hannah@beacon.example }
+          published_at: { $date: '2026-05-05T09:30:00Z' }
+          updated_at: { $date: '2026-11-03T12:00:00Z' }
+          views: 3890
+          feedback: { helpful: 201, not_helpful: 7 }
+          comments: []
+        - slug: custom-domain-for-status-page
+          title: Use a custom domain for your status page
+          summary: Serve your status page from status.yourcompany.com with an automatic TLS certificate.
+          body: |
+            1. Open the status page and select **Settings > Domain**.
+            2. Enter the domain, for example `status.example.com`.
+            3. At your DNS provider, create a CNAME record from that domain to `pages.beacon.example`.
+            4. Beacon checks the record every few minutes. Once it resolves, a TLS certificate is issued automatically, usually within 15 minutes.
+
+            If your domain has CAA records, allow Let's Encrypt (`letsencrypt.org`), or the certificate cannot be issued.
+          category: status-pages
+          tags: [dns, domains, branding, tls]
+          status: published
+          author: { name: Ines Duarte, email: ines@beacon.example }
+          published_at: { $date: '2026-05-20T14:00:00Z' }
+          updated_at: { $date: '2026-10-28T14:00:00Z' }
+          views: 2675
+          feedback: { helpful: 118, not_helpful: 21 }
+          comments:
+            - author: Tom R.
+              body: Our certificate stayed pending for an hour. The cause was a CAA record that only allowed another CA.
+              posted_at: { $date: '2026-10-30T09:41:00Z' }
+              posted_by: tom@customer.example
+        - slug: scheduled-maintenance
+          title: Announce scheduled maintenance
+          summary: Schedule a maintenance window, notify subscribers and pause alerts while you work.
+          body: |
+            Open the status page, select **Maintenance > Schedule** and choose the affected components, start and end time.
+
+            Subscribers are emailed when the maintenance is scheduled, when it starts and when it ends. Alerts for monitors linked to the affected components are paused during the window, and the paused time does not count against your uptime.
+          category: status-pages
+          tags: [maintenance, subscribers, incidents]
+          status: published
+          author: { name: Malik Osei, email: malik@beacon.example }
+          published_at: { $date: '2026-06-02T07:30:00Z' }
+          updated_at: { $date: '2026-06-02T07:30:00Z' }
+          views: 1420
+          feedback: { helpful: 51, not_helpful: 4 }
+          comments: []
+        - slug: change-plan-or-billing-cycle
+          title: Change your plan or billing cycle
+          summary: Upgrade, downgrade or switch between monthly and yearly billing. Changes are prorated.
+          body: |
+            Owners can change the plan under **Settings > Billing > Plan**.
+
+            - Upgrades take effect immediately. You pay the prorated difference for the rest of the billing period.
+            - Downgrades take effect at the end of the billing period. Monitors above the new plan's limit are paused, newest first.
+            - Switching to yearly billing starts a new yearly period today, with the unused part of the month credited.
+          category: billing
+          tags: [plans, pricing, proration]
+          status: published
+          author: { name: Hannah Weber, email: hannah@beacon.example }
+          published_at: { $date: '2026-03-02T09:00:00Z' }
+          updated_at: { $date: '2026-07-11T10:10:00Z' }
+          views: 2980
+          feedback: { helpful: 109, not_helpful: 18 }
+          comments: []
+        - slug: download-invoices
+          title: Download invoices and update billing details
+          summary: Find past invoices, add a VAT number and change the email address that receives invoices.
+          body: |
+            Invoices are listed under **Settings > Billing > Invoices**. Select an invoice to download it as PDF.
+
+            To add a VAT number or change the company address, select **Billing details**. The change applies to future invoices only.
+          category: billing
+          tags: [invoices, vat, receipts]
+          status: published
+          author: { name: Malik Osei, email: malik@beacon.example }
+          published_at: { $date: '2026-03-02T09:00:00Z' }
+          updated_at: { $date: '2026-03-02T09:00:00Z' }
+          views: 2540
+          feedback: { helpful: 87, not_helpful: 26 }
+          comments:
+            - author: Lea M.
+              body: How do I get an invoice re-issued with our VAT number for last month?
+              posted_at: { $date: '2026-10-12T15:02:00Z' }
+              posted_by: lea@customer.example
+        - slug: two-factor-authentication
+          title: Turn on two-factor authentication
+          summary: Protect your account with an authenticator app or a security key, and require it for your whole team.
+          body: |
+            Open **Profile > Security** and select **Turn on two-factor authentication**. Scan the QR code with an authenticator app, or register a security key.
+
+            Save the recovery codes somewhere safe; each code works once.
+
+            Owners can require two-factor authentication for everyone under **Settings > Security**. Teammates without it are asked to set it up the next time they sign in.
+          category: security
+          tags: [2fa, security, accounts]
+          status: published
+          author: { name: Ines Duarte, email: ines@beacon.example }
+          published_at: { $date: '2026-04-08T09:00:00Z' }
+          updated_at: { $date: '2026-09-30T08:20:00Z' }
+          views: 1890
+          feedback: { helpful: 93, not_helpful: 2 }
+          comments: []
+        - slug: single-sign-on-saml
+          title: Single sign-on with SAML
+          summary: Connect Okta, Microsoft Entra ID or Google Workspace so your team signs in with single sign-on.
+          body: |
+            TODO: confirm with the identity team which plans include SSO before publishing.
+
+            1. Open **Settings > Security > Single sign-on** and copy the ACS URL and entity ID.
+            2. Create a SAML application in your identity provider with those values.
+            3. Paste the identity provider's metadata URL into Beacon and select **Test sign-in**.
+          category: security
+          tags: [sso, saml, okta, entra]
+          status: draft
+          author: { name: Hannah Weber, email: hannah@beacon.example }
+          published_at: null
+          updated_at: { $date: '2026-11-20T17:05:00Z' }
+          views: 0
+          feedback: { helpful: 0, not_helpful: 0 }
+          comments: []
+        - slug: api-v1-migration
+          title: Migrate from API v1 to v2
+          summary: API v1 was switched off on 1 February 2026. This page explains the differences for old integrations.
+          body: |
+            API v1 is no longer available. Requests to `/v1` return HTTP 410.
+
+            The main differences in v2 are token authentication instead of account keys, cursor-based pagination and ISO 8601 timestamps.
+          category: monitors
+          tags: [api, migration]
+          status: archived
+          author: { name: Malik Osei, email: malik@beacon.example }
+          published_at: { $date: '2025-11-01T09:00:00Z' }
+          updated_at: { $date: '2026-02-15T09:00:00Z' }
+          views: 860
+          feedback: { helpful: 20, not_helpful: 9 }
+          comments: []
+  mongoIndexes:
+    kb_db:
+      articles:
+        - keys: { slug: 1 }
+          unique: true
+        - keys: { title: text, summary: text, body: text, tags: text }
+          weights: { title: 10, tags: 5, summary: 3, body: 1 }
+        - keys: { status: 1, category: 1, updated_at: -1 }
