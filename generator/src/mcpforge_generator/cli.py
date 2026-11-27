@@ -206,6 +206,52 @@ def cmd_import_openapi(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def cmd_draft(args: argparse.Namespace) -> int:
+    import asyncio
+
+    import yaml
+
+    from .ai import ProviderError, SpecError, generate_spec
+
+    source = args.description
+    if source == "-":
+        description = sys.stdin.read()
+    elif source.startswith("@"):
+        description = Path(source[1:]).read_text(encoding="utf-8")
+    else:
+        description = source
+    existing = yaml.safe_load(Path(args.update).read_text(encoding="utf-8")) if args.update else None
+    target = Path(args.output) if args.output else None
+    if target and target.exists() and not args.force and target.resolve() != Path(args.update or "").resolve():
+        print(f"{target} exists; pass --force to overwrite it.", file=sys.stderr)
+        return EXIT_CONFLICT
+    try:
+        result = asyncio.run(
+            generate_spec(
+                description, language=args.language, provider=args.provider, model=args.model, existing=existing
+            )
+        )
+    except (SpecError, ProviderError) as exc:
+        print(f"Draft failed: {exc}", file=sys.stderr)
+        return EXIT_INVALID
+    if args.json:
+        _print_json(result.to_dict())
+        return EXIT_OK
+    text = yaml.safe_dump(result.manifest, sort_keys=False, allow_unicode=True)
+    if target:
+        target.write_text(text, encoding="utf-8")
+    else:
+        sys.stdout.write(text)
+    for step in result.steps:
+        print(f"  {step['node']:<9} {step['status']:<9} {step['detail']}", file=sys.stderr)
+    print(f"\n{result.rationale}", file=sys.stderr)
+    for warning in result.warnings:
+        print(f"  warning: {warning}", file=sys.stderr)
+    if target:
+        print(f"\nWrote {target}. Review it, then run: mcpforge-gen generate {target}", file=sys.stderr)
+    return EXIT_OK
+
+
 def cmd_serve(args: argparse.Namespace) -> int:
     import uvicorn
 
@@ -268,6 +314,17 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--format", choices=["yaml", "json"], default="yaml")
     p.add_argument("--allow-private-networks", action="store_true", help="allow fetching from private addresses")
     p.set_defaults(func=cmd_import_openapi)
+
+    p = sub.add_parser("draft", help="draft a manifest from a plain-language description")
+    p.add_argument("description", help="the description, @file to read it from a file, or - for stdin")
+    p.add_argument("-o", "--output", help="manifest file to write (default: stdout)")
+    p.add_argument("--update", metavar="MANIFEST", help="extend this existing manifest instead of starting fresh")
+    p.add_argument("--language", choices=["python", "typescript"], default="python")
+    p.add_argument("--provider", help="anthropic, openai, gemini or offline (default: first configured)")
+    p.add_argument("--model", help="model name for the provider")
+    p.add_argument("--force", action="store_true", help="overwrite an existing output file")
+    p.add_argument("--json", action="store_true", help="print the full result (manifest, steps, lint) as JSON")
+    p.set_defaults(func=cmd_draft)
 
     p = sub.add_parser("serve", help="run the generator HTTP service")
     p.add_argument("--host", default="127.0.0.1")
