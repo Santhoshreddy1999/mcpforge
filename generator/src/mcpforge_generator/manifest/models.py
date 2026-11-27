@@ -112,6 +112,10 @@ class RestAuth(Model):
     scheme: str | None = Field(default=None, max_length=40, description="Authorization scheme for bearer auth.")
     token_url: str | None = None
     scopes: list[str] = Field(default_factory=list)
+    optional: bool = Field(
+        default=False,
+        description="Send credentials only when they are configured, so public endpoints also work without them.",
+    )
 
 
 class OpenApiSource(Model):
@@ -198,6 +202,11 @@ class HttpHandler(Model):
     body: Any = None
     body_mode: Literal["json", "form"] = "json"
     response_path: str | None = Field(default=None, max_length=200)
+    response_default: Any = Field(
+        default=None,
+        description="Returned when response_path is absent from a successful response, for APIs that omit empty "
+        "lists; without it a missing path is an error.",
+    )
     error_messages: dict[str, str] = Field(default_factory=dict)
 
 
@@ -207,6 +216,10 @@ class SqlHandler(Model):
     statement: str = Field(min_length=1, max_length=20000)
     mode: Literal["many", "one", "scalar", "execute"] = "many"
     max_rows: int = Field(default=200, ge=1, le=10000)
+    require_match: bool = Field(
+        default=False,
+        description="execute mode: fail with 'No matching record was found.' when the statement matches no rows.",
+    )
 
 
 class MongoHandler(Model):
@@ -221,6 +234,10 @@ class MongoHandler(Model):
     document: dict[str, Any] | None = None
     update: dict[str, Any] | None = None
     pipeline: list[dict[str, Any]] | None = None
+    require_match: bool = Field(
+        default=False,
+        description="update_one/delete_one: fail with 'No matching record was found.' when the filter matches nothing.",
+    )
 
 
 class RedisHandler(Model):
@@ -237,6 +254,7 @@ class RedisHandler(Model):
         "hget",
         "hset",
         "hgetall",
+        "hdel",
         "lpush",
         "lrange",
         "sadd",
@@ -388,6 +406,9 @@ class PromptArgument(Model):
     name: Identifier
     description: str | None = Field(default=None, max_length=1000)
     required: bool = False
+    default: str | None = Field(
+        default=None, max_length=1000, description="Used when an optional argument is missing or blank."
+    )
 
 
 class PromptMessage(Model):
@@ -548,6 +569,16 @@ class DeploymentSpec(Model):
     )
 
 
+RedisScalar = str | int | float
+RedisFixture = RedisScalar | list[RedisScalar] | dict[str, RedisScalar]
+
+
+class MongoIndex(Model):
+    keys: dict[str, Literal[1, -1, "text"]] = Field(min_length=1, description='Field -> 1, -1 or "text".')
+    unique: bool = False
+    weights: dict[str, int] | None = Field(default=None, description="Text index weights per field.")
+
+
 class DevFixtures(Model):
     """Local-development data so a generated project runs end-to-end with ``docker compose --profile dev``.
 
@@ -556,9 +587,17 @@ class DevFixtures(Model):
 
     sql: dict[Identifier, str] = Field(default_factory=dict, description="Integration id -> SQL seed script.")
     mongo: dict[Identifier, dict[str, list[dict[str, Any]]]] = Field(
-        default_factory=dict, description="Integration id -> collection -> documents."
+        default_factory=dict,
+        description='Integration id -> collection -> documents in Extended JSON ({"$date": "2026-01-31T09:00:00Z"}).',
     )
-    redis: dict[Identifier, dict[str, str]] = Field(default_factory=dict, description="Integration id -> key -> value.")
+    mongo_indexes: dict[Identifier, dict[str, list[MongoIndex]]] = Field(
+        default_factory=dict,
+        description="Integration id -> collection -> indexes, created before the documents are inserted.",
+    )
+    redis: dict[Identifier, dict[str, RedisFixture]] = Field(
+        default_factory=dict,
+        description="Integration id -> key (without the integration's key prefix) -> string, list or hash value.",
+    )
     files: dict[Identifier, dict[str, str]] = Field(
         default_factory=dict, description="Integration id -> relative path -> text content."
     )

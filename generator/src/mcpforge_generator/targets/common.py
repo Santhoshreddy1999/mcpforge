@@ -217,15 +217,25 @@ def _mongo_service(info: ProjectInfo, integ: MongoIntegration, port: int) -> Dev
     p = integration_prefix(integ.id)
     name = _service_name(integ.id, "mongo")
     collections = info.manifest.dev_fixtures.mongo.get(integ.id, {})
+    indexes = info.manifest.dev_fixtures.mongo_indexes.get(integ.id, {})
     files: dict[str, str] = {}
-    if collections:
+    if collections or indexes:
         lines = [
             "// Development fixtures, loaded on first start of the container.",
+            '// Extended JSON: {"$date": ...}, {"$oid": ...} and {"$numberDecimal": ...} become BSON values.',
             f"const target = db.getSiblingDB({json.dumps(integ.database)});",
         ]
+        for coll, specs in indexes.items():
+            for spec in specs:
+                options: dict[str, Any] = {"unique": True} if spec.unique else {}
+                if spec.weights:
+                    options["weights"] = spec.weights
+                args = json.dumps(spec.keys) + (f", {json.dumps(options)}" if options else "")
+                lines.append(f"target.getCollection({json.dumps(coll)}).createIndex({args});")
         for coll, docs in collections.items():
             if docs:
-                lines.append(f"target.getCollection({json.dumps(coll)}).insertMany({json.dumps(docs, indent=2)});")
+                documents = json.dumps(docs, indent=2)
+                lines.append(f"target.getCollection({json.dumps(coll)}).insertMany(EJSON.deserialize({documents}));")
         files[f"fixtures/{integ.id}/10-seed.js"] = "\n".join(lines) + "\n"
     definition: dict[str, Any] = {
         "image": DEV_IMAGES["mongodb"],

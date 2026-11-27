@@ -26,7 +26,7 @@ from .netguard import EgressDenied, check_egress
 
 _IDEMPOTENT = {"GET", "HEAD", "OPTIONS", "PUT", "DELETE"}
 _RETRY_STATUSES = {429, 502, 503, 504}
-_DETAIL_KEYS = ("message", "error_description", "detail", "error", "title", "errors")
+_DETAIL_KEYS = ("message", "error_description", "detail", "error", "title", "errors", "reason")
 
 
 def _query_value(value: Any) -> Any:
@@ -123,8 +123,24 @@ class RestClient(Adapter):
             return {"ok": False, "detail": str(exc)}
         return {"ok": True, "detail": "configured"}
 
+    _CREDENTIAL_KEYS = (
+        "token_env",
+        "api_key_env",
+        "username_env",
+        "password_env",
+        "client_id_env",
+        "client_secret_env",
+    )
+
+    def _credentials_configured(self) -> bool:
+        """Optional credentials are used only when every variable they need is set."""
+        names = [self.auth[key] for key in self._CREDENTIAL_KEYS if self.auth.get(key)]
+        return all(env_str(name) is not None for name in names)
+
     def _credential_names_present(self) -> None:
-        for key in ("token_env", "api_key_env", "username_env", "password_env", "client_id_env", "client_secret_env"):
+        if self.auth.get("optional"):
+            return
+        for key in self._CREDENTIAL_KEYS:
             name = self.auth.get(key)
             if name:
                 require_env(name)
@@ -156,6 +172,8 @@ class RestClient(Adapter):
 
     async def _auth(self) -> tuple[dict[str, str], dict[str, str], httpx2.Auth | None]:
         kind = self.auth.get("type", "none")
+        if self.auth.get("optional") and not self._credentials_configured():
+            return {}, {}, None
         if kind == "bearer":
             return (
                 {"Authorization": f"{self.auth.get('scheme') or 'Bearer'} {require_env(self.auth['token_env'])}"},
@@ -244,6 +262,7 @@ class RestClient(Adapter):
         body: Any = None,
         body_mode: str = "json",
         response_path: str | None = None,
+        response_default: Any = None,
         error_messages: Mapping[str, str] | None = None,
     ) -> Any:
         method = method.upper()
@@ -280,7 +299,7 @@ class RestClient(Adapter):
                         await asyncio.sleep(self._retry_delay(attempt, response.headers.get("retry-after")))
                         continue
                     raw = await self._read_limited(response)
-                    return self._handle(response, raw, response_path, error_messages)
+                    return self._handle(response, raw, response_path, response_default, error_messages)
             except (httpx2.ConnectError, httpx2.ConnectTimeout, httpx2.PoolTimeout) as exc:
                 if not last:
                     await asyncio.sleep(self._retry_delay(attempt, None))
@@ -325,7 +344,12 @@ class RestClient(Adapter):
         return b"".join(chunks)
 
     def _handle(
-        self, response: httpx2.Response, raw: bytes, response_path: str | None, error_messages: Mapping[str, str] | None
+        self,
+        response: httpx2.Response,
+        raw: bytes,
+        response_path: str | None,
+        response_default: Any,
+        error_messages: Mapping[str, str] | None,
     ) -> Any:
         status = response.status_code
         content_type = response.headers.get("content-type", "")
@@ -343,7 +367,13 @@ class RestClient(Adapter):
             if response_path:
                 try:
                     return extract_path(data, response_path)
-                except (KeyError, IndexError, TypeError) as exc:
+                except (KeyError, IndexError) as exc:
+                    if response_default is not None:
+                        return response_default
+                    raise self.error(
+                        f"Unexpected response from {self.name}: {exc}.", code="unexpected_response"
+                    ) from exc
+                except TypeError as exc:
                     raise self.error(
                         f"Unexpected response from {self.name}: {exc}.", code="unexpected_response"
                     ) from exc

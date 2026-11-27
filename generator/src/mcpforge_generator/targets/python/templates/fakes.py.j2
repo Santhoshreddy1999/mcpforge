@@ -17,7 +17,7 @@ from typing import Any
 import httpx2
 import jsonschema
 
-from {{ package }}.jsonutil import render_string, render_structured
+from {{ package }}.jsonutil import clock_values, render_string, render_structured
 
 
 class Scripted:
@@ -71,32 +71,45 @@ class FakeSql(Scripted):
         rows = self._record(statement, args, mode="scalar", write=write).get("rows", [])
         return next(iter(rows[0].values()), None) if rows else None
 
-    async def execute(self, statement: str, args: Mapping[str, Any]) -> dict[str, Any]:
+    async def execute(self, statement: str, args: Mapping[str, Any], *,
+                      require_match: bool = False) -> dict[str, Any]:
         mock = self._record(statement, args, mode="execute", write=True)
-        return {"rowcount": int(mock.get("rowcount", 1))}
+        result: dict[str, Any] = {"rowcount": int(mock.get("rowcount", 1))}
+        if mock.get("last_insert_id") is not None:
+            result["last_insert_id"] = int(mock["last_insert_id"])
+        if require_match and not result["rowcount"]:
+            from {{ package }}.adapters.base import AdapterError
+
+            raise AdapterError("No matching record was found.", integration=self.integration_id, code="not_found")
+        return result
 
 
 class FakeMongo(Scripted):
     kind = "mongo"
 
-    async def run(self, collection: str, operation: str, args: Mapping[str, Any], **query: Any) -> Any:
+    async def run(
+        self, collection: str, operation: str, args: Mapping[str, Any], *, require_match: bool = False, **query: Any
+    ) -> Any:
         rendered = {k: render_structured(v, args) for k, v in query.items() if k != "limit"}
         self.calls.append({"collection": collection, "operation": operation, "args": dict(args), **rendered})
         mock = self.next_mock()
-        if "result" in mock:
-            return mock["result"]
         documents = [dict(d) for d in mock.get("documents", [])]
-        if operation in ("find", "aggregate"):
+        if "result" in mock:
+            result = mock["result"]
+        elif operation in ("find", "aggregate"):
             return documents
-        if operation == "find_one":
+        elif operation == "find_one":
             return documents[0] if documents else None
-        defaults = {
-            "count": len(documents),
-            "insert_one": {"inserted_id": "65f1c0ffee0000000000c0de"},
-            "update_one": {"matched": 1, "modified": 1},
-            "delete_one": {"deleted": 1},
-        }
-        return defaults[operation]
+        else:
+            result = {
+                "count": len(documents),
+                "insert_one": {"inserted_id": "65f1c0ffee0000000000c0de"},
+                "update_one": {"matched": 1, "modified": 1},
+                "delete_one": {"deleted": 1},
+            }[operation]
+        if require_match and isinstance(result, Mapping) and result.get("matched", result.get("deleted")) == 0:
+            raise AdapterError("No matching record was found.", integration=self.integration_id, code="not_found")
+        return result
 
 
 class FakeRedis(Scripted):
@@ -113,7 +126,7 @@ class FakeRedis(Scripted):
         defaults: dict[str, Any] = {
             "get": "example", "set": {"ok": True, "key": rendered_key}, "delete": {"deleted": 1}, "exists": True,
             "incr": 1, "expire": True, "ttl": 60, "hget": "example", "hset": {"added": 1},
-            "hgetall": {"field": "example"}, "lpush": {"length": 1}, "lrange": ["example"], "sadd": {"added": 1},
+            "hgetall": {"field": "example"}, "hdel": {"deleted": 1}, "lpush": {"length": 1}, "lrange": ["example"], "sadd": {"added": 1},
             "smembers": ["example"], "scan": [rendered_key],
         }
         return defaults[command]
@@ -178,8 +191,9 @@ class FileSeed:
         self.root = root
 
     def queue(self, mock: Mapping[str, Any] | None) -> None:
+        builtins = {**clock_values(), "$principal": "local"}
         for rel, content in dict((mock or {}).get("files", {})).items():
-            target = self.root / rel
+            target = self.root / str(render_string(rel, builtins))
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(str(content), encoding="utf-8")
 

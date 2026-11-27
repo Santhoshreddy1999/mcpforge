@@ -82,12 +82,17 @@ def wrap_at_path(value: Any, path: str | None) -> Any:
 
 
 def render_template_string(template: str, args: dict[str, Any]) -> Any:
+    """Render sample arguments; built-in values ({$today}) stay for the test fakes to fill in at run time."""
+
+    def text(m: re.Match[str]) -> str:
+        if m.group(1).startswith("$"):
+            return m.group(0)
+        return "" if args.get(m.group(1)) is None else str(args.get(m.group(1)))
+
     whole = STRUCTURED_PLACEHOLDER.fullmatch(template)
-    if whole:
+    if whole and not whole.group(1).startswith("$"):
         return args.get(whole.group(1))
-    return STRUCTURED_PLACEHOLDER.sub(
-        lambda m: "" if args.get(m.group(1)) is None else str(args.get(m.group(1))), template
-    )
+    return STRUCTURED_PLACEHOLDER.sub(text, template)
 
 
 def auto_mock(info: ProjectInfo, tool: ToolSpec, args: dict[str, Any]) -> tuple[str, Any] | None:

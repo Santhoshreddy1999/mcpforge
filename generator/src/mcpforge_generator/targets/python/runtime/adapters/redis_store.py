@@ -11,7 +11,7 @@ from ..jsonutil import render_string, to_jsonable
 from ..settings import ConfigError, require_env
 from .base import Adapter
 
-WRITE_COMMANDS = frozenset({"set", "delete", "incr", "expire", "hset", "lpush", "sadd"})
+WRITE_COMMANDS = frozenset({"set", "delete", "incr", "expire", "hset", "hdel", "lpush", "sadd"})
 
 
 def _as_text(value: Any) -> str:
@@ -101,15 +101,26 @@ class RedisStore(Adapter):
             if command == "hget":
                 return await r.hget(k, f or "")
             if command == "hset":
-                return {"added": await r.hset(k, f or "", v if v is not None else "")}
+                added = await r.hset(k, f or "", v if v is not None else "")
+                if ttl_seconds:
+                    await r.expire(k, ttl_seconds)
+                return {"added": added}
             if command == "hgetall":
                 return await r.hgetall(k)
+            if command == "hdel":
+                return {"deleted": await r.hdel(k, f or "")}
             if command == "lpush":
-                return {"length": await r.lpush(k, v if v is not None else "")}
+                length = await r.lpush(k, v if v is not None else "")
+                if ttl_seconds:
+                    await r.expire(k, ttl_seconds)
+                return {"length": length}
             if command == "lrange":
                 return await r.lrange(k, start, stop)
             if command == "sadd":
-                return {"added": await r.sadd(k, v if v is not None else "")}
+                added = await r.sadd(k, v if v is not None else "")
+                if ttl_seconds:
+                    await r.expire(k, ttl_seconds)
+                return {"added": added}
             if command == "smembers":
                 return sorted(await r.smembers(k))
         except ConfigError:

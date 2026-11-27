@@ -4,6 +4,7 @@ Structured templates (paths, query strings, headers, bodies, keys, filters) use 
 A value that is exactly ``"{param}"`` keeps the argument's JSON type; placeholders inside a
 longer string are substituted as text. Arguments inside a MongoDB ``$regex`` are escaped so
 they match literally. Free-text templates (LLM prompts, MCP prompts) use ``{{param}}``.
+Names starting with ``$`` are built-in values: ``$now``, ``$today`` and ``$principal``.
 """
 
 from __future__ import annotations
@@ -20,8 +21,9 @@ from typing import Any
 
 from pydantic import BaseModel
 
-PLACEHOLDER = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
-TEXT_PLACEHOLDER = re.compile(r"\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}")
+# "$"-prefixed names are built-in values ({$now}, {$principal}) that the server supplies.
+PLACEHOLDER = re.compile(r"\{(\$?[A-Za-z_][A-Za-z0-9_]*)\}")
+TEXT_PLACEHOLDER = re.compile(r"\{\{\s*(\$?[A-Za-z_][A-Za-z0-9_]*)\s*\}\}")
 _PATH_TOKEN = re.compile(r"[^.\[\]]+|\[(\d+)\]")
 
 
@@ -53,6 +55,11 @@ def to_jsonable(value: Any) -> Any:
     if hasattr(value, "items") and callable(value.items):
         return {str(k): to_jsonable(v) for k, v in value.items()}
     return str(value)
+
+
+def clock_values() -> dict[str, Any]:
+    now = datetime.datetime.now(datetime.UTC)
+    return {"$now": now, "$today": now.date()}
 
 
 def normalize_args(args: Mapping[str, Any]) -> dict[str, Any]:
@@ -93,7 +100,11 @@ def render_structured(template: Any, args: Mapping[str, Any], *, drop_missing: b
 
     With ``drop_missing``, object entries whose value is a single placeholder for an argument
     that was not provided (``None``) are omitted, so optional arguments disappear from
-    queries and bodies instead of being sent as ``null``.
+    queries and bodies instead of being sent as ``null``. A nested object that loses every
+    entry this way is omitted too: ``{"price": {"$gte": "{min}"}}`` without ``min`` is no
+    constraint at all, not ``{"price": {}}``. The same holds for objects in lists, so an
+    optional ``$match`` stage leaves a pipeline and an ``$or`` whose branches all depend on
+    missing arguments disappears instead of becoming ``[{}]``.
     """
     if isinstance(template, str):
         return render_string(template, args)
@@ -104,10 +115,14 @@ def render_structured(template: Any, args: Mapping[str, Any], *, drop_missing: b
                 rendered = _render_regex(value, args)
             else:
                 rendered = render_structured(value, args, drop_missing=drop_missing)
-            if (
-                drop_missing
-                and rendered is None
-                and (isinstance(value, Mapping) or (isinstance(value, str) and PLACEHOLDER.fullmatch(value)))
+            if drop_missing and (
+                (
+                    rendered is None
+                    and (
+                        isinstance(value, (Mapping, list)) or (isinstance(value, str) and PLACEHOLDER.fullmatch(value))
+                    )
+                )
+                or (isinstance(value, Mapping) and value and rendered == {})
             ):
                 continue
             out[str(render_string(str(key), args))] = rendered
@@ -115,7 +130,15 @@ def render_structured(template: Any, args: Mapping[str, Any], *, drop_missing: b
             return None
         return out
     if isinstance(template, list):
-        return [render_structured(v, args, drop_missing=drop_missing) for v in template]
+        items = []
+        for value in template:
+            rendered = render_structured(value, args, drop_missing=drop_missing)
+            if drop_missing and isinstance(value, Mapping) and value and (rendered is None or rendered == {}):
+                continue
+            items.append(rendered)
+        if drop_missing and template and not items:
+            return None
+        return items
     return template
 
 

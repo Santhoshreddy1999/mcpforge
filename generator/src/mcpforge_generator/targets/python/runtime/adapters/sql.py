@@ -22,7 +22,7 @@ from .. import config
 from ..settings import ConfigError, require_env
 from .base import Adapter
 
-_PARAM = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_PARAM = re.compile(r"\$?[A-Za-z_][A-Za-z0-9_]*")
 _MYSQL_JSON = 245
 
 
@@ -219,6 +219,7 @@ class SqlDatabase(Adapter):
 
     async def _mysql_pool(self, dsn: str) -> Any:
         import aiomysql
+        from pymysql.constants import CLIENT
 
         parts = urlsplit(dsn)
         if parts.scheme not in ("mysql", "mysql+aiomysql"):
@@ -243,6 +244,8 @@ class SqlDatabase(Adapter):
             connect_timeout=10,
             init_command=init,
             ssl=ssl_ctx,
+            # Row counts report matched rows, as in PostgreSQL, so an UPDATE that changes nothing still counts.
+            client_flag=CLIENT.FOUND_ROWS,
         )
 
     # -- public API used by generated tools ----------------------------------------------------
@@ -260,8 +263,11 @@ class SqlDatabase(Adapter):
         row = await self.fetch_one(statement, args, write=write)
         return next(iter(row.values())) if row else None
 
-    async def execute(self, statement: str, args: Mapping[str, Any]) -> dict[str, Any]:
-        return await self._run(statement, args, mode="execute", max_rows=0, write=True)
+    async def execute(self, statement: str, args: Mapping[str, Any], *, require_match: bool = False) -> dict[str, Any]:
+        result = await self._run(statement, args, mode="execute", max_rows=0, write=True)
+        if require_match and not result.get("rowcount"):
+            raise self.error("No matching record was found.", code="not_found")
+        return result
 
     async def _run(self, statement: str, args: Mapping[str, Any], *, mode: str, max_rows: int, write: bool) -> Any:
         if write and self.read_only:
@@ -328,23 +334,56 @@ class SqlDatabase(Adapter):
                     raise
 
     def _describe(self, exc: Exception) -> str:
-        """Database errors are summarised by class and SQLSTATE; driver messages may echo data."""
-        code = getattr(exc, "sqlstate", None) or (exc.args[0] if exc.args and isinstance(exc.args[0], int) else None)
+        """Database errors are summarised by class, SQLSTATE and constraint name; driver messages may echo data."""
+        errno = exc.args[0] if exc.args and isinstance(exc.args[0], int) else None
+        sqlstate = getattr(exc, "sqlstate", None)
+        # MySQL error numbers are more specific than its SQLSTATEs (42000 covers syntax and permission errors).
+        code = errno if self.dialect == "mysql" and errno is not None else (sqlstate or errno)
         hints = {
             "23505": "a record with the same unique value already exists",
-            "23503": "a referenced record does not exist",
+            "23503": "a referenced record does not exist, or the record is still referenced",
             "23502": "a required value is missing",
+            "23514": "a value violates a check constraint",
+            "22001": "a value is too long for its column",
+            "22003": "a number is out of range for its column",
+            "22007": "a date or time has an invalid format",
             "22P02": "a value has an invalid format",
+            "40001": "the transaction conflicted with a concurrent one; retry it",
+            "40P01": "the transaction was aborted to resolve a deadlock; retry it",
             "57014": "the statement timed out",
             "25006": "the database rejected a write in a read-only transaction",
             "42501": "the database user lacks permission for this statement",
+            "42601": "the statement has a syntax error",
+            "42P01": "a table in the statement does not exist",
+            "42703": "a column in the statement does not exist",
+            "42883": "no function or operator matches these argument types; add a CAST",
+            "42P18": "the type of a parameter could not be determined; add a CAST",
+            "42804": "a value has the wrong data type; add a CAST",
+            1048: "a required value is missing",
+            1054: "a column in the statement does not exist",
+            1064: "the statement has a syntax error or uses a reserved word as a name",
+            1146: "a table in the statement does not exist",
             1062: "a record with the same unique value already exists",
+            1213: "the transaction was aborted to resolve a deadlock; retry it",
+            1264: "a number is out of range for its column",
+            1366: "a value has an invalid format",
+            1406: "a value is too long for its column",
+            1451: "other records still reference this record",
             1452: "a referenced record does not exist",
             3024: "the statement timed out",
+            3819: "a value violates a check constraint",
             1792: "the database rejected a write in a read-only transaction",
+            1142: "the database user lacks permission for this statement",
         }
         reason = hints.get(code) if code is not None else None
-        label = f" (code {code})" if code is not None else ""
+        constraint = getattr(exc, "constraint_name", None)
+        if constraint is None and code == 3819 and len(exc.args) > 1:
+            match = re.search(r"constraint '([\w$]+)'", str(exc.args[1]))
+            constraint = match.group(1) if match else None
+        details = [f'constraint "{constraint}"'] if constraint else []
+        if code is not None:
+            details.append(f"code {code}")
+        label = f" ({', '.join(details)})" if details else ""
         return f"{self.name} rejected the operation: {reason or type(exc).__name__}{label}."
 
     async def check(self) -> dict[str, Any]:

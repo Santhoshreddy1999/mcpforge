@@ -19,7 +19,7 @@ from ..manifest.models import (
     SqlIntegration,
     ToolSpec,
 )
-from ..manifest.templating import sql_params, strip_sql_comments_and_literals, structured_refs, text_refs
+from ..manifest.templating import handler_refs, strip_sql_comments_and_literals, text_refs
 
 Kind = Literal["review", "bugs", "security"]
 SEVERITY_ORDER = {"error": 0, "warning": 1, "info": 2}
@@ -166,14 +166,9 @@ def _bug_checks(m: Manifest) -> list[Finding]:
 
 
 def _handler_refs(tool: ToolSpec) -> set[str] | None:
-    h = tool.handler
-    if h.type in ("code", "static"):
+    if tool.handler.type in ("code", "static"):
         return None
-    if h.type == "sql":
-        return {p.name for p in sql_params(h.statement)}
-    if h.type == "llm":
-        return text_refs(h.prompt) | text_refs(h.system)
-    return structured_refs(h.model_dump(exclude={"type", "integration"}))
+    return {ref for ref in handler_refs(tool.handler) if not ref.startswith("$")}
 
 
 def _review_checks(m: Manifest) -> list[Finding]:

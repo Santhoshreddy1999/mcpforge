@@ -1,0 +1,168 @@
+"""Template rendering, built-in values and handler options shared by every generated server."""
+
+from __future__ import annotations
+
+import importlib
+import sys
+import types
+from collections.abc import Callable
+from typing import Any
+
+import pytest
+import yaml
+
+from mcpforge_generator.codegen.pipeline import generate, validate
+from mcpforge_generator.manifest.templating import builtin_refs, sql_params
+from mcpforge_generator.targets.python.runtime.jsonutil import render_structured
+
+from .conftest import REPO
+
+
+def _tool(manifest: dict[str, Any], name: str) -> dict[str, Any]:
+    return next(t for t in manifest["tools"] if t["name"] == name)
+
+
+def _issues(manifest: dict[str, Any]) -> dict[str, str]:
+    validation = validate(manifest)
+    assert validation.manifest is not None, validation.schema_errors
+    return {i.code: i.severity for i in validation.lint.issues}
+
+
+def _files(manifest: dict[str, Any]) -> dict[str, str]:
+    return {f.path: f.content for f in generate(manifest).files}
+
+
+@pytest.fixture(scope="module")
+def compile_statement() -> Callable[[str, str], tuple[str, tuple[str, ...]]]:
+    """The runtime SQL compiler; ``config`` is generated per project, so a stub stands in for it."""
+    package = "mcpforge_generator.targets.python.runtime"
+    sys.modules.setdefault(f"{package}.config", types.ModuleType(f"{package}.config"))
+    return importlib.import_module(f"{package}.adapters.sql").compile_statement
+
+
+# -- structured rendering -------------------------------------------------------------------------
+
+SEARCH = {
+    "status": "{status}",
+    "$or": [
+        {"title": {"$regex": "{query}", "$options": "i"}},
+        {"summary": {"$regex": "{query}", "$options": "i"}},
+    ],
+}
+
+
+def test_optional_regex_branches_disappear_with_their_argument() -> None:
+    assert render_structured(SEARCH, {"status": "published"}) == {"status": "published"}
+
+
+def test_regex_arguments_match_literally() -> None:
+    rendered = render_structured(SEARCH, {"query": "c++ (beta)"})
+    assert rendered["$or"][0] == {"title": {"$regex": r"c\+\+\ \(beta\)", "$options": "i"}}
+
+
+def test_optional_match_stage_leaves_the_pipeline() -> None:
+    pipeline = [{"$match": {"status": "{status}"}}, {"$group": {"_id": "$tag", "n": {"$sum": 1}}}]
+    assert render_structured(pipeline, {}) == pipeline[1:]
+    assert render_structured(pipeline, {"status": "draft"})[0] == {"$match": {"status": "draft"}}
+
+
+def test_ranges_keep_the_bounds_that_were_given() -> None:
+    template = {"price": {"$gte": "{min}", "$lte": "{max}"}}
+    assert render_structured(template, {"max": 5}) == {"price": {"$lte": 5}}
+    assert render_structured(template, {}) == {}
+
+
+def test_literal_empty_containers_and_scalar_lists_are_kept() -> None:
+    assert render_structured({"tags": [], "meta": {}, "list": [{}]}, {}) == {"tags": [], "meta": {}, "list": [{}]}
+    assert render_structured({"ids": ["{a}", "{b}"]}, {"a": 1}) == {"ids": [1, None]}
+
+
+# -- built-in values ------------------------------------------------------------------------------
+
+
+def test_sql_statements_can_bind_builtins(compile_statement: Callable[[str, str], Any]) -> None:
+    statement = (
+        "UPDATE notes SET body = :body, edited_by = :$principal WHERE id = CAST(:id AS int) AND kind::text = 'a'"
+    )
+    assert [p.name for p in sql_params(statement)] == ["body", "$principal", "id"]
+    sql, names = compile_statement(statement, "postgres")
+    assert names == ("body", "$principal", "id")
+    assert "edited_by = $2 WHERE id = CAST($3 AS int) AND kind::text" in sql
+    assert compile_statement(statement, "mysql")[1] == ("body", "$principal", "id")
+
+
+def test_unknown_builtins_are_rejected(bike: dict[str, Any]) -> None:
+    _tool(bike, "list_bikes")["handler"]["statement"] = "SELECT * FROM bikes WHERE owner = :$user"
+    assert _issues(bike)["unknown_builtin"] == "error"
+
+
+def test_prompts_can_use_the_clock_but_not_the_principal(bike: dict[str, Any]) -> None:
+    message = bike["prompts"][0]["messages"][0]
+    message["content"] = "Today is {{$today}}. " + message["content"]
+    assert "unknown_placeholder" not in _issues(bike)
+    message["content"] = "Prepared for {{$principal}}."
+    assert _issues(bike)["unknown_placeholder"] == "error"
+
+
+def test_resource_uris_cannot_use_builtins(bike: dict[str, Any]) -> None:
+    bike["resources"][0]["uri"] = "bikes://{$principal}/summary"
+    assert _issues(bike)["builtin_in_uri"] == "error"
+
+
+def test_only_tools_that_reference_builtins_receive_them(bike: dict[str, Any]) -> None:
+    handler = _tool(bike, "add_fuel_entry")["handler"]
+    handler["statement"] = (
+        handler["statement"]
+        .replace("odometer_km, station)", "odometer_km, station, recorded_by)")
+        .replace(":station)", ":station, :$principal)")
+    )
+    validation = validate(bike)
+    assert validation.valid, validation.lint.to_dict()
+    assert builtin_refs(validation.manifest.tools[2].handler) == {"$principal"}
+    files = _files(bike)
+    assert "_args = _h.context_args(_args)" in files["src/bike_manager/tools/add_fuel_entry.py"]
+    assert "context_args" not in files["src/bike_manager/tools/list_bikes.py"]
+
+
+# -- prompt arguments -----------------------------------------------------------------------------
+
+
+def test_optional_prompt_arguments_can_have_defaults(bike: dict[str, Any]) -> None:
+    prompt = bike["prompts"][0]
+    prompt["arguments"][1]["default"] = "the previous month"
+    prompt["messages"][0]["content"] += "\nToday is {{$today}}."
+    source = _files(bike)["src/bike_manager/prompts.py"]
+    assert "Month in YYYY-MM format (default: the previous month)" in source
+    assert '"month": month if month and month.strip() else "the previous month"' in source
+    assert "**_clock_values()" in source
+    compile(source, "prompts.py", "exec")
+
+
+def test_defaults_on_required_prompt_arguments_are_flagged(bike: dict[str, Any]) -> None:
+    bike["prompts"][0]["arguments"][0]["default"] = "1"
+    assert _issues(bike)["default_on_required_argument"] == "info"
+
+
+# -- handler options ------------------------------------------------------------------------------
+
+
+def test_require_match_turns_zero_rows_into_not_found(bike: dict[str, Any]) -> None:
+    handler = _tool(bike, "add_fuel_entry")["handler"]
+    handler.update(mode="execute", requireMatch=True, statement=handler["statement"].split("RETURNING")[0])
+    tool = _tool(bike, "add_fuel_entry")
+    tool["output"] = {
+        "type": "object",
+        "properties": {"rowcount": {"type": "integer"}},
+        "required": ["rowcount"],
+    }
+    assert "require_match_ignored" not in _issues(bike)
+    source = _files(bike)["src/bike_manager/tools/add_fuel_entry.py"]
+    assert ".execute(_STATEMENT, _args, require_match=True)" in source
+    handler["mode"] = "one"
+    assert _issues(bike)["require_match_ignored"] == "info"
+
+
+def test_response_default_covers_missing_response_paths() -> None:
+    manifest = yaml.safe_load((REPO / "templates" / "rest-api" / "manifest.yaml").read_text(encoding="utf-8"))
+    source = _files(manifest)["src/weather_rest/tools/find_location.py"]
+    assert '"response_default": [],' in source

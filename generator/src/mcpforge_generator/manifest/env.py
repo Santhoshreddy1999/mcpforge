@@ -58,36 +58,39 @@ def integration_env(manifest: Manifest) -> list[EnvVarInfo]:
                     EnvVarInfo(f"{p}_BASE_URL", f"Base URL for {integ.name}.", default=integ.base_url, source=src)
                 )
                 auth = integ.auth
+                needed = not auth.optional
                 if auth.type == "bearer":
                     out.append(
                         EnvVarInfo(
-                            f"{p}_TOKEN", f"Bearer token for {integ.name}.", required=True, secret=True, source=src
+                            f"{p}_TOKEN", f"Bearer token for {integ.name}.", required=needed, secret=True, source=src
                         )
                     )
                 elif auth.type in ("api_key_header", "api_key_query"):
                     out.append(
-                        EnvVarInfo(f"{p}_API_KEY", f"API key for {integ.name}.", required=True, secret=True, source=src)
+                        EnvVarInfo(
+                            f"{p}_API_KEY", f"API key for {integ.name}.", required=needed, secret=True, source=src
+                        )
                     )
                 elif auth.type == "basic":
-                    out.append(EnvVarInfo(f"{p}_USERNAME", f"Username for {integ.name}.", required=True, source=src))
+                    out.append(EnvVarInfo(f"{p}_USERNAME", f"Username for {integ.name}.", required=needed, source=src))
                     out.append(
                         EnvVarInfo(
                             f"{p}_PASSWORD",
                             f"Password or API token for {integ.name}.",
-                            required=True,
+                            required=needed,
                             secret=True,
                             source=src,
                         )
                     )
                 elif auth.type == "oauth2_client_credentials":
                     out.append(
-                        EnvVarInfo(f"{p}_CLIENT_ID", f"OAuth client id for {integ.name}.", required=True, source=src)
+                        EnvVarInfo(f"{p}_CLIENT_ID", f"OAuth client id for {integ.name}.", required=needed, source=src)
                     )
                     out.append(
                         EnvVarInfo(
                             f"{p}_CLIENT_SECRET",
                             f"OAuth client secret for {integ.name}.",
-                            required=True,
+                            required=needed,
                             secret=True,
                             source=src,
                         )
@@ -96,7 +99,7 @@ def integration_env(manifest: Manifest) -> list[EnvVarInfo]:
                         EnvVarInfo(
                             f"{p}_TOKEN_URL",
                             f"OAuth token endpoint for {integ.name}.",
-                            required=auth.token_url is None,
+                            required=needed and auth.token_url is None,
                             default=auth.token_url,
                             source=src,
                         )

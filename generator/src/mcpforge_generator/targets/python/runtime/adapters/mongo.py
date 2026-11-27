@@ -8,6 +8,9 @@ the plain string form, so tools work whichever id style a collection uses.
 from __future__ import annotations
 
 import asyncio
+import datetime
+import decimal
+import uuid
 from collections.abc import Mapping
 from typing import Any
 
@@ -46,6 +49,23 @@ def _coerce_ids(node: Any) -> Any:
         return {k: _coerce_id_condition(v) if k == "_id" else _coerce_ids(v) for k, v in node.items()}
     if isinstance(node, list):
         return [_coerce_ids(v) for v in node]
+    return node
+
+
+def _bson(node: Any) -> Any:
+    """Convert argument values BSON cannot encode: dates become UTC midnight, UUIDs strings."""
+    if isinstance(node, Mapping):
+        return {k: _bson(v) for k, v in node.items()}
+    if isinstance(node, list):
+        return [_bson(v) for v in node]
+    if isinstance(node, datetime.date) and not isinstance(node, datetime.datetime):
+        return datetime.datetime(node.year, node.month, node.day, tzinfo=datetime.UTC)
+    if isinstance(node, uuid.UUID):
+        return str(node)
+    if isinstance(node, decimal.Decimal):
+        from bson.decimal128 import Decimal128
+
+        return Decimal128(node)
     return node
 
 
@@ -107,12 +127,13 @@ class MongoDatabase(Adapter):
         document: Mapping[str, Any] | None = None,
         update: Mapping[str, Any] | None = None,
         pipeline: list[Mapping[str, Any]] | None = None,
+        require_match: bool = False,
     ) -> Any:
         writes = operation in ("insert_one", "update_one", "delete_one")
         if writes and self.read_only:
             raise self.error(f"{self.name} is configured as read-only.", code="read_only")
         try:
-            query = _coerce_ids(render_structured(dict(filter or {}), args))
+            query = _coerce_ids(_bson(render_structured(dict(filter or {}), args)))
             _reject_operator_keys(query)
             coll = (await self._db())[collection]
             if operation == "find":
@@ -126,7 +147,7 @@ class MongoDatabase(Adapter):
             if operation == "count":
                 return await coll.count_documents(query)
             if operation == "aggregate":
-                stages = render_structured(list(pipeline or []), args)
+                stages = _bson(render_structured(list(pipeline or []), args) or [])
                 _reject_operator_keys(stages)
                 if any(set(stage) & _WRITE_STAGES for stage in stages if isinstance(stage, Mapping)):
                     raise self.error("Aggregation pipelines must not write ($out/$merge).", code="forbidden")
@@ -134,19 +155,23 @@ class MongoDatabase(Adapter):
                 cursor = await coll.aggregate(stages)
                 return [doc async for doc in cursor]
             if operation == "insert_one":
-                doc = render_structured(dict(document or {}), args)
+                doc = _bson(render_structured(dict(document or {}), args))
                 result = await coll.insert_one(doc)
                 return {"inserted_id": str(result.inserted_id)}
             if operation == "update_one":
-                changes = render_structured(dict(update or {}), args)
+                changes = _bson(render_structured(dict(update or {}), args))
                 if not changes or not all(str(k).startswith("$") for k in changes):
                     raise self.error("Updates must use update operators such as $set.", code="invalid_update")
                 result = await coll.update_one(query, changes)
+                if require_match and result.matched_count == 0:
+                    raise self.error("No matching record was found.", code="not_found")
                 return {"matched": result.matched_count, "modified": result.modified_count}
             if operation == "delete_one":
                 if not query:
                     raise self.error("delete_one requires a non-empty filter.", code="invalid_filter")
                 result = await coll.delete_one(query)
+                if require_match and result.deleted_count == 0:
+                    raise self.error("No matching record was found.", code="not_found")
                 return {"deleted": result.deleted_count}
         except ConfigError:
             raise

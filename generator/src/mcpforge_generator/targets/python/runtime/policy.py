@@ -23,7 +23,7 @@ from pydantic import TypeAdapter, ValidationError
 from . import metrics
 from .adapters.base import Adapter, AdapterError
 from .auth import Principal, current_principal
-from .jsonutil import to_jsonable
+from .jsonutil import clock_values, to_jsonable
 from .settings import ConfigError
 from .telemetry import telemetry
 
@@ -58,6 +58,10 @@ class HandlerContext:
         self.policy = policy
         self.principal = principal
         self.ctx = ctx
+
+    def context_args(self, args: Mapping[str, Any]) -> dict[str, Any]:
+        """Arguments plus the built-in values templates may reference ($now, $today, $principal)."""
+        return {**args, **clock_values(), "$principal": self.principal.subject}
 
     def adapter(self, integration_id: str, expected: type[A] = Adapter) -> A:  # type: ignore[assignment]
         from .adapters import registry

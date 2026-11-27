@@ -33,7 +33,7 @@ from .models import (
     StaticHandler,
     ToolSpec,
 )
-from .templating import classify_sql, sql_params, structured_refs, text_refs
+from .templating import BUILTIN_VALUES, PROMPT_BUILTINS, classify_sql, sql_params, structured_refs, text_refs
 
 Severity = Literal["error", "warning", "info"]
 
@@ -211,7 +211,18 @@ def _check_integrations(m: Manifest, r: LintReport) -> None:
             )
 
 
-_FIXTURE_TYPES = {"sql": ("postgres", "mysql"), "mongo": ("mongodb",), "redis": ("redis",), "files": ("filesystem",)}
+_FIXTURE_TYPES = {
+    "sql": ("postgres", "mysql"),
+    "mongo": ("mongodb",),
+    "mongo_indexes": ("mongodb",),
+    "redis": ("redis",),
+    "files": ("filesystem",),
+}
+
+
+def _camel(name: str) -> str:
+    head, *rest = name.split("_")
+    return head + "".join(part.title() for part in rest)
 
 
 def _check_dev_fixtures(m: Manifest, r: LintReport) -> None:
@@ -223,7 +234,7 @@ def _check_dev_fixtures(m: Manifest, r: LintReport) -> None:
                 r.add(
                     "error",
                     "invalid_fixture_target",
-                    f"devFixtures.{kind}.{integ_id}",
+                    f"devFixtures.{_camel(kind)}.{integ_id}",
                     f"{integ_id!r} is not a {' or '.join(types)} integration.",
                 )
     for integ_id, entries in fixtures.files.items():
@@ -381,7 +392,7 @@ def handler_result_shape(h: Any) -> Literal["array", "object", "scalar", "any"]:
         case RedisHandler():
             if h.command in ("lrange", "smembers", "scan"):
                 return "array"
-            if h.command in ("hgetall", "set", "delete", "hset", "lpush", "sadd"):
+            if h.command in ("hgetall", "set", "delete", "hset", "hdel", "lpush", "sadd"):
                 return "object"
             return "scalar"
         case FilesystemHandler():
@@ -409,6 +420,13 @@ def _check_output_shape(t: ToolSpec, path: str, r: LintReport) -> None:
 
 def _check_resource(m: Manifest, res: ResourceSpec, path: str, r: LintReport) -> None:
     template_vars = set(re.findall(r"\{([A-Za-z_][A-Za-z0-9_]*)\}", res.uri))
+    if re.search(r"\{\$", res.uri):
+        r.add(
+            "error",
+            "builtin_in_uri",
+            f"{path}.uri",
+            "URI variables come from the client; built-in values such as {$now} belong in the handler.",
+        )
     for var in template_vars:
         if var in HARD_KEYWORDS or var == "ctx":
             r.add("error", "reserved_property_name", f"{path}.uri", f"URI variable {var!r} is reserved.")
@@ -447,6 +465,7 @@ def _check_resource(m: Manifest, res: ResourceSpec, path: str, r: LintReport) ->
             "incr",
             "expire",
             "hset",
+            "hdel",
             "lpush",
             "sadd",
             "write_text",
@@ -466,20 +485,38 @@ def _check_prompt(m: Manifest, p: PromptSpec, path: str, r: LintReport) -> None:
                 f"{path}.arguments[{idx}].name",
                 f"Prompt argument name {arg.name!r} is a reserved word.",
             )
+        if arg.required and arg.default is not None:
+            r.add(
+                "info",
+                "default_on_required_argument",
+                f"{path}.arguments[{idx}].default",
+                f"Prompt argument {arg.name!r} is required, so its default is never used.",
+            )
     for name in _dupes([a.name for a in p.arguments]):
         r.add("error", "duplicate_argument", f"{path}.arguments", f"Prompt argument {name!r} is declared twice.")
     for idx, msg in enumerate(p.messages):
-        for ref in text_refs(msg.content) - args:
+        for ref in sorted(text_refs(msg.content) - args - PROMPT_BUILTINS):
             r.add(
                 "error",
                 "unknown_placeholder",
                 f"{path}.messages[{idx}]",
                 f"Placeholder {{{{{ref}}}}} does not match any prompt argument.",
+                f"Prompts can also use {', '.join(sorted(PROMPT_BUILTINS))}." if ref.startswith("$") else None,
             )
 
 
 def _check_refs(refs: set[str], params: set[str], path: str, r: LintReport) -> None:
     for ref in sorted(refs - params):
+        if ref.startswith("$"):
+            if ref not in BUILTIN_VALUES:
+                r.add(
+                    "error",
+                    "unknown_builtin",
+                    path,
+                    f"{ref} is not a built-in value.",
+                    f"Built-in values: {', '.join(BUILTIN_VALUES)}.",
+                )
+            continue
         r.add(
             "error",
             "unknown_placeholder",
@@ -546,7 +583,7 @@ def _check_handler(
                 )
             names = {p.name for p in sql_params(h.statement)}
             _check_refs(names, params, f"{hpath}.statement", r)
-            if re.search(r"\{[A-Za-z_][A-Za-z0-9_]*\}", h.statement):
+            if re.search(r"\{\$?[A-Za-z_][A-Za-z0-9_]*\}", h.statement):
                 r.add(
                     "error",
                     "sql_interpolation",
@@ -563,6 +600,13 @@ def _check_handler(
                 )
             if kind == "read" and h.mode == "execute":
                 r.add("warning", "read_with_execute", f"{hpath}.mode", "A SELECT with mode 'execute' returns no rows.")
+            if h.require_match and h.mode != "execute":
+                r.add(
+                    "info",
+                    "require_match_ignored",
+                    f"{hpath}.requireMatch",
+                    "requireMatch only applies to mode 'execute'; mode 'one' already fails when no row is returned.",
+                )
             if writes and isinstance(integ, SqlIntegration) and integ.read_only:
                 r.add(
                     ro_severity,
@@ -591,14 +635,22 @@ def _check_handler(
                 r.add("error", "unbounded_write", f"{hpath}.filter", f"{h.operation} needs a filter.")
             if h.operation == "aggregate" and not h.pipeline:
                 r.add("error", "missing_pipeline", f"{hpath}.pipeline", "aggregate needs a pipeline.")
+            if h.require_match and h.operation not in ("update_one", "delete_one"):
+                r.add(
+                    "info",
+                    "require_match_ignored",
+                    f"{hpath}.requireMatch",
+                    "requireMatch only applies to update_one and delete_one; find_one already fails when "
+                    "nothing matches.",
+                )
             if writes and isinstance(integ, MongoIntegration) and integ.read_only:
                 r.add(ro_severity, "write_on_read_only_integration", hpath, f"Integration {integ.id!r} is read-only.")
         case RedisHandler():
             _check_refs(structured_refs([h.key, h.field, h.value]), params, hpath, r)
-            writes = h.command in ("set", "delete", "incr", "expire", "hset", "lpush", "sadd")
+            writes = h.command in ("set", "delete", "incr", "expire", "hset", "hdel", "lpush", "sadd")
             if h.command in ("set", "hset", "lpush", "sadd") and h.value is None:
                 r.add("error", "missing_value", f"{hpath}.value", f"{h.command} needs a value template.")
-            if h.command in ("hget", "hset") and not h.field:
+            if h.command in ("hget", "hset", "hdel") and not h.field:
                 r.add("error", "missing_field", f"{hpath}.field", f"{h.command} needs a field template.")
             if writes and isinstance(integ, RedisIntegration) and integ.read_only:
                 r.add(ro_severity, "write_on_read_only_integration", hpath, f"Integration {integ.id!r} is read-only.")

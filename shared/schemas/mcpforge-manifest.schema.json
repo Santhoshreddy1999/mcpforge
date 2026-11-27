@@ -248,7 +248,7 @@
           "type": "object"
         },
         "mongo": {
-          "description": "Integration id -> collection -> documents.",
+          "description": "Integration id -> collection -> documents in Extended JSON ({\"$date\": \"2026-01-31T09:00:00Z\"}).",
           "patternProperties": {
             "^[a-z][a-z0-9_]{0,63}$": {
               "additionalProperties": {
@@ -264,12 +264,70 @@
           "title": "Mongo",
           "type": "object"
         },
-        "redis": {
-          "description": "Integration id -> key -> value.",
+        "mongoIndexes": {
+          "description": "Integration id -> collection -> indexes, created before the documents are inserted.",
           "patternProperties": {
             "^[a-z][a-z0-9_]{0,63}$": {
               "additionalProperties": {
-                "type": "string"
+                "items": {
+                  "$ref": "#/$defs/MongoIndex"
+                },
+                "type": "array"
+              },
+              "type": "object"
+            }
+          },
+          "title": "Mongoindexes",
+          "type": "object"
+        },
+        "redis": {
+          "description": "Integration id -> key (without the integration's key prefix) -> string, list or hash value.",
+          "patternProperties": {
+            "^[a-z][a-z0-9_]{0,63}$": {
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "items": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "integer"
+                        },
+                        {
+                          "type": "number"
+                        }
+                      ]
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "additionalProperties": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "integer"
+                        },
+                        {
+                          "type": "number"
+                        }
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
               },
               "type": "object"
             }
@@ -603,6 +661,11 @@
           ],
           "default": null,
           "title": "Responsepath"
+        },
+        "responseDefault": {
+          "default": null,
+          "description": "Returned when response_path is absent from a successful response, for APIs that omit empty lists; without it a missing path is an error.",
+          "title": "Responsedefault"
         },
         "errorMessages": {
           "additionalProperties": {
@@ -1030,6 +1093,12 @@
           ],
           "default": null,
           "title": "Pipeline"
+        },
+        "requireMatch": {
+          "default": false,
+          "description": "update_one/delete_one: fail with 'No matching record was found.' when the filter matches nothing.",
+          "title": "Requirematch",
+          "type": "boolean"
         }
       },
       "required": [
@@ -1037,6 +1106,50 @@
         "collection"
       ],
       "title": "MongoHandler",
+      "type": "object"
+    },
+    "MongoIndex": {
+      "additionalProperties": false,
+      "properties": {
+        "keys": {
+          "additionalProperties": {
+            "enum": [
+              1,
+              -1,
+              "text"
+            ]
+          },
+          "description": "Field -> 1, -1 or \"text\".",
+          "minProperties": 1,
+          "title": "Keys",
+          "type": "object"
+        },
+        "unique": {
+          "default": false,
+          "title": "Unique",
+          "type": "boolean"
+        },
+        "weights": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "type": "integer"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Text index weights per field.",
+          "title": "Weights"
+        }
+      },
+      "required": [
+        "keys"
+      ],
+      "title": "MongoIndex",
       "type": "object"
     },
     "MongoIntegration": {
@@ -1260,6 +1373,20 @@
           "default": false,
           "title": "Required",
           "type": "boolean"
+        },
+        "default": {
+          "anyOf": [
+            {
+              "maxLength": 1000,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Used when an optional argument is missing or blank.",
+          "title": "Default"
         }
       },
       "required": [
@@ -1396,6 +1523,7 @@
             "hget",
             "hset",
             "hgetall",
+            "hdel",
             "lpush",
             "lrange",
             "sadd",
@@ -1738,6 +1866,12 @@
           },
           "title": "Scopes",
           "type": "array"
+        },
+        "optional": {
+          "default": false,
+          "description": "Send credentials only when they are configured, so public endpoints also work without them.",
+          "title": "Optional",
+          "type": "boolean"
         }
       },
       "title": "RestAuth",
@@ -2287,6 +2421,12 @@
           "minimum": 1,
           "title": "Maxrows",
           "type": "integer"
+        },
+        "requireMatch": {
+          "default": false,
+          "description": "execute mode: fail with 'No matching record was found.' when the statement matches no rows.",
+          "title": "Requirematch",
+          "type": "boolean"
         }
       },
       "required": [

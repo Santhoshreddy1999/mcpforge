@@ -6,8 +6,18 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
-STRUCTURED_PLACEHOLDER = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
-TEXT_PLACEHOLDER = re.compile(r"\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}")
+_NAME = r"\$?[A-Za-z_][A-Za-z0-9_]*"
+STRUCTURED_PLACEHOLDER = re.compile(rf"\{{({_NAME})\}}")
+TEXT_PLACEHOLDER = re.compile(rf"\{{\{{\s*({_NAME})\s*\}}\}}")
+
+# Values the runtime supplies itself; templates reference them like arguments ({$now}, :$principal).
+BUILTIN_VALUES: dict[str, str] = {
+    "$now": "the current time (UTC)",
+    "$today": "the current date (UTC)",
+    "$principal": "the subject of the authenticated caller (or 'anonymous'/'local')",
+}
+# Prompts render without a request principal.
+PROMPT_BUILTINS = frozenset({"$now", "$today"})
 
 
 def structured_refs(value: Any) -> set[str]:
@@ -27,6 +37,22 @@ def structured_refs(value: Any) -> set[str]:
 
 def text_refs(value: str | None) -> set[str]:
     return set(TEXT_PLACEHOLDER.findall(value or ""))
+
+
+def handler_refs(handler: Any) -> set[str]:
+    """Every argument or built-in value a handler's templates reference."""
+    kind = getattr(handler, "type", None)
+    if kind in ("code", "static", None):
+        return set()
+    if kind == "sql":
+        return {p.name for p in sql_params(handler.statement)}
+    if kind == "llm":
+        return text_refs(handler.prompt) | text_refs(handler.system)
+    return structured_refs(handler.model_dump(exclude={"type", "integration"}))
+
+
+def builtin_refs(handler: Any) -> set[str]:
+    return {ref for ref in handler_refs(handler) if ref.startswith("$")}
 
 
 def whole_placeholder(value: str) -> str | None:
@@ -81,7 +107,7 @@ def sql_params(statement: str) -> list[SqlParam]:
             if i > 0 and statement[i - 1] == ":":
                 i += 1
                 continue
-            m = re.match(r"[A-Za-z_][A-Za-z0-9_]*", statement[i + 1 :])
+            m = re.match(_NAME, statement[i + 1 :])
             if m:
                 params.append(SqlParam(m.group(0), i, i + 1 + m.end()))
                 i += 1 + m.end()
