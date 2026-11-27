@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib
+import re
 import sys
 import types
 from collections.abc import Callable
@@ -13,7 +14,7 @@ import yaml
 
 from mcpforge_generator.codegen.pipeline import generate, validate
 from mcpforge_generator.manifest.templating import builtin_refs, sql_params
-from mcpforge_generator.targets.python.runtime.jsonutil import render_structured
+from mcpforge_generator.targets.python.runtime.jsonutil import clock_values, render_string, render_structured
 
 from .conftest import REPO
 
@@ -151,10 +152,16 @@ def test_unknown_builtins_are_rejected(bike: dict[str, Any]) -> None:
 
 def test_prompts_can_use_the_clock_but_not_the_principal(bike: dict[str, Any]) -> None:
     message = bike["prompts"][0]["messages"][0]
-    message["content"] = "Today is {{$today}}. " + message["content"]
+    message["content"] = "Today is {{$today}}, {{$time}} UTC. " + message["content"]
     assert "unknown_placeholder" not in _issues(bike)
     message["content"] = "Prepared for {{$principal}}."
     assert _issues(bike)["unknown_placeholder"] == "error"
+
+
+def test_time_of_day_renders_as_text() -> None:
+    values = clock_values()
+    assert re.fullmatch(r"\d{2}:\d{2}:\d{2}", values["$time"])
+    assert render_string("- **{$time}** {event}", {**values, "event": "paged"}) == f"- **{values['$time']}** paged"
 
 
 def test_resource_uris_cannot_use_builtins(bike: dict[str, Any]) -> None:

@@ -516,6 +516,17 @@
           "minimum": 1,
           "title": "Maxresults",
           "type": "integer"
+        },
+        "writeMode": {
+          "default": "upsert",
+          "description": "write_text and append_text: upsert creates or updates the file, create fails when it already exists, replace fails when it does not.",
+          "enum": [
+            "upsert",
+            "create",
+            "replace"
+          ],
+          "title": "Writemode",
+          "type": "string"
         }
       },
       "required": [

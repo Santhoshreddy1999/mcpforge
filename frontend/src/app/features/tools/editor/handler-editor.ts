@@ -5,6 +5,7 @@ import type {
   CodeHandler,
   FilesystemHandler,
   FilesystemOperation,
+  FilesystemWriteMode,
   HandlerSpec,
   HandlerType,
   HttpHandler,
@@ -80,12 +81,21 @@ const REDIS_COMMANDS: SelectOption<RedisCommand>[] = (
 ).map((c) => ({ value: c, label: c.toUpperCase() }));
 const FS_OPS: SelectOption<FilesystemOperation>[] = [
   { value: 'read_text', label: 'Read a text file' },
-  { value: 'write_text', label: 'Write (replace) a text file' },
+  { value: 'write_text', label: 'Write a text file' },
   { value: 'append_text', label: 'Append to a text file' },
   { value: 'list_dir', label: 'List a directory' },
   { value: 'stat', label: 'File information' },
-  { value: 'search', label: 'Search file contents' },
+  { value: 'search', label: 'Search file names and contents' },
   { value: 'delete', label: 'Delete a file' },
+];
+const FS_WRITE_MODES: SelectOption<FilesystemWriteMode>[] = [
+  { value: 'upsert', label: 'Create or overwrite the file' },
+  { value: 'create', label: 'Create only — fail if the file exists' },
+  { value: 'replace', label: 'Overwrite only — fail if the file is missing' },
+];
+const FS_APPEND_MODES: SelectOption<FilesystemWriteMode>[] = [
+  { value: 'upsert', label: 'Append, creating the file if needed' },
+  { value: 'replace', label: 'Append only to an existing file' },
 ];
 
 const WRITE_SQL =
@@ -476,7 +486,7 @@ function asNumber(text: string): number | undefined {
           label="Operation"
           [options]="fsOps"
           [value]="h.operation ?? 'read_text'"
-          (valueChange)="patch({ operation: $event || 'read_text' })"
+          (valueChange)="setFsOperation($event)"
         />
         <mf-input
           label="Path"
@@ -487,6 +497,13 @@ function asNumber(text: string): number | undefined {
         />
       </div>
       @if (h.operation === 'write_text' || h.operation === 'append_text') {
+        <mf-select
+          label="Write mode"
+          [options]="h.operation === 'append_text' ? fsAppendModes : fsWriteModes"
+          [value]="h.writeMode ?? 'upsert'"
+          (valueChange)="patch({ writeMode: $event && $event !== 'upsert' ? $event : undefined })"
+          hint="Tools that add new files should use create only, so they can never overwrite an existing file."
+        />
         <mf-textarea
           label="Content"
           [mono]="true"
@@ -635,6 +652,8 @@ export class HandlerEditorComponent {
   protected readonly mongoOps = MONGO_OPS;
   protected readonly redisCommands = REDIS_COMMANDS;
   protected readonly fsOps = FS_OPS;
+  protected readonly fsWriteModes = FS_WRITE_MODES;
+  protected readonly fsAppendModes = FS_APPEND_MODES;
   protected readonly bodyModes: SelectOption<'json' | 'form'>[] = [
     { value: 'json', label: 'JSON' },
     { value: 'form', label: 'Form (urlencoded)' },
@@ -750,6 +769,14 @@ export class HandlerEditorComponent {
     const allowed = HANDLER_TYPES.find((t) => t.type === type)?.integration ?? [];
     const integration = this.integrations().find((i) => allowed.includes(i.type))?.key ?? '';
     this.handler.set(defaultHandler(type, integration, this.language()));
+  }
+
+  protected setFsOperation(value: FilesystemOperation | ''): void {
+    const operation = value || 'read_text';
+    const mode = this.fs()?.writeMode;
+    const keepMode =
+      operation === 'write_text' || (operation === 'append_text' && mode !== 'create');
+    this.patch({ operation, writeMode: keepMode ? mode : undefined });
   }
 
   protected patch(changes: Record<string, unknown>): void {

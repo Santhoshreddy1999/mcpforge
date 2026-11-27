@@ -17,10 +17,11 @@ TEXT_PLACEHOLDER = re.compile(rf"\{{\{{\s*({_NAME})\s*\}}\}}")
 BUILTIN_VALUES: dict[str, str] = {
     "$now": "the current time (UTC)",
     "$today": "the current date (UTC)",
+    "$time": "the current time of day as HH:MM:SS text (UTC)",
     "$principal": "the subject of the authenticated caller (or 'anonymous'/'local')",
 }
 # Prompts render without a request principal.
-PROMPT_BUILTINS = frozenset({"$now", "$today"})
+PROMPT_BUILTINS = frozenset({"$now", "$today", "$time"})
 
 
 def structured_refs(value: Any) -> set[str]:

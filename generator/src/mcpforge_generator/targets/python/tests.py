@@ -144,7 +144,9 @@ def filesystem_seed(info: ProjectInfo, h: FilesystemHandler, args: dict[str, Any
     target = str(render_template_string(h.path, args) or "").strip("/")
     query = str(render_template_string(h.query, args)) if h.query else "example"
     content = f"Example text mentioning {query}.\n"
-    if h.operation in ("read_text", "stat", "delete", "append_text"):
+    if h.operation in ("read_text", "stat", "delete", "append_text") or (
+        h.operation == "write_text" and h.write_mode == "replace"
+    ):
         return {target: content} if target else {}
     if h.operation in ("list_dir", "search"):
         prefix = f"{target}/" if target and target != "." else ""

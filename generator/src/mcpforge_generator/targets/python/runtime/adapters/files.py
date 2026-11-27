@@ -71,6 +71,15 @@ class FileStore(Adapter):
     def _rel(self, path: Path) -> str:
         return path.relative_to(self.root).as_posix() or "."
 
+    def _visible_stat(self, path: Path) -> dict[str, Any] | None:
+        """Stat of a listed entry, or None for symlinks leading outside the root and broken links."""
+        try:
+            if not path.resolve().is_relative_to(self.root):
+                return None
+            return self._stat(path)
+        except OSError:
+            return None
+
     def _stat(self, path: Path) -> dict[str, Any]:
         st = path.stat()
         return {
@@ -89,6 +98,7 @@ class FileStore(Adapter):
         content: str | None = None,
         query: str | None = None,
         max_results: int = 200,
+        write_mode: str = "upsert",
     ) -> Any:
         if operation in WRITE_OPERATIONS and self.read_only:
             raise self.error(f"{self.name} is configured as read-only.", code="read_only")
@@ -96,17 +106,27 @@ class FileStore(Adapter):
         text = render_string(content, args) if content is not None else None
         pattern = render_string(query, args) if query is not None else None
         try:
-            return await anyio.to_thread.run_sync(self._run_sync, operation, target_raw, text, pattern, max_results)
+            return await anyio.to_thread.run_sync(
+                self._run_sync, operation, target_raw, text, pattern, max_results, write_mode
+            )
         except OSError as exc:
             raise self.error(f"{self.name}: {exc.strerror or type(exc).__name__}.", code="io_error") from exc
 
-    def _run_sync(self, operation: str, raw: Any, content: Any, pattern: Any, max_results: int) -> Any:
+    def _run_sync(
+        self, operation: str, raw: Any, content: Any, pattern: Any, max_results: int, write_mode: str = "upsert"
+    ) -> Any:
         if operation == "list_dir":
             directory = self._resolve(raw, allow_root=True)
             if not directory.is_dir():
                 raise self.error("Directory not found.", code="not_found")
-            entries = sorted((p for p in directory.iterdir() if not p.name.startswith(".")), key=lambda p: p.name)
-            return [self._stat(p) for p in entries[:max_results]]
+            listing: list[dict[str, Any]] = []
+            for entry in sorted(directory.iterdir(), key=lambda p: p.name):
+                info = None if entry.name.startswith(".") else self._visible_stat(entry)
+                if info is not None:
+                    listing.append(info)
+                    if len(listing) >= max_results:
+                        break
+            return listing
         if operation == "search":
             base = self._resolve(raw, allow_root=True)
             needle = str(pattern or "").strip()
@@ -126,13 +146,21 @@ class FileStore(Adapter):
                 raise self.error(f"File exceeds the {self.max_file_bytes} byte limit.", code="too_large")
             return {"path": self._rel(target), "content": target.read_text(encoding="utf-8", errors="replace")}
         if operation in ("write_text", "append_text"):
+            if target.is_dir():
+                raise self.error("That path is a directory.", code="invalid_path")
+            if write_mode == "replace" and not target.is_file():
+                raise self.error("File not found.", code="not_found")
             data = "" if content is None else str(content)
             existing = target.stat().st_size if operation == "append_text" and target.exists() else 0
             if existing + len(data.encode()) > self.max_file_bytes:
                 raise self.error(f"File would exceed the {self.max_file_bytes} byte limit.", code="too_large")
             target.parent.mkdir(parents=True, exist_ok=True)
-            with target.open("a" if operation == "append_text" else "w", encoding="utf-8") as fh:
-                fh.write(data)
+            mode = "x" if write_mode == "create" else "a" if operation == "append_text" else "w"
+            try:
+                with target.open(mode, encoding="utf-8") as fh:
+                    fh.write(data)
+            except FileExistsError:
+                raise self.error("A file already exists at that path.", code="duplicate") from None
             return self._stat(target)
         if operation == "delete":
             if not target.is_file():
@@ -151,14 +179,14 @@ class FileStore(Adapter):
                 if filename.startswith("."):
                     continue
                 path = Path(dirpath) / filename
-                if not path.resolve().is_relative_to(self.root):
+                entry = self._visible_stat(path)
+                if entry is None:
                     continue
                 match = fnmatch.fnmatch(filename.lower(), lowered) if is_glob else lowered in filename.lower()
                 line_hit: dict[str, Any] | None = None
                 if not match and not is_glob and self._searchable(path):
                     line_hit = self._grep(path, lowered)
                 if match or line_hit:
-                    entry = self._stat(path)
                     if line_hit:
                         entry.update(line_hit)
                     results.append(entry)

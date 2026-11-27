@@ -696,6 +696,21 @@ def _check_handler(
                 r.add("error", "missing_content", f"{hpath}.content", f"{h.operation} needs a content template.")
             if h.operation == "search" and h.query is None:
                 r.add("error", "missing_query", f"{hpath}.query", "search needs a query template.")
+            if h.write_mode != "upsert" and h.operation not in ("write_text", "append_text"):
+                r.add(
+                    "info",
+                    "write_mode_ignored",
+                    f"{hpath}.writeMode",
+                    f"writeMode only applies to write_text and append_text, not {h.operation}.",
+                )
+            if h.write_mode == "create" and h.operation == "append_text":
+                r.add(
+                    "error",
+                    "invalid_write_mode",
+                    f"{hpath}.writeMode",
+                    "append_text with writeMode 'create' fails whenever the file already exists.",
+                    "Use write_text to create files, or writeMode 'replace' to append only to existing files.",
+                )
             if writes and isinstance(integ, FilesystemIntegration) and integ.read_only:
                 r.add(ro_severity, "write_on_read_only_integration", hpath, f"Integration {integ.id!r} is read-only.")
         case LlmHandler():

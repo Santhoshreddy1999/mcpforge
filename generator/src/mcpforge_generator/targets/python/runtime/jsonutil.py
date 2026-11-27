@@ -5,8 +5,8 @@ A value that is exactly ``"{param}"`` keeps the argument's JSON type; placeholde
 longer string are substituted as text. An optional segment ``{? label:{label}}`` is kept only
 when every placeholder inside it has a non-empty value. Arguments inside a MongoDB ``$regex``
 are escaped so they match literally. Free-text templates (LLM prompts, MCP prompts) use
-``{{param}}``. Names starting with ``$`` are built-in values: ``$now``, ``$today`` and
-``$principal``.
+``{{param}}``. Names starting with ``$`` are built-in values: ``$now``, ``$today``, ``$time``
+(``HH:MM:SS`` text) and ``$principal``.
 """
 
 from __future__ import annotations
@@ -62,7 +62,7 @@ def to_jsonable(value: Any) -> Any:
 
 def clock_values() -> dict[str, Any]:
     now = datetime.datetime.now(datetime.UTC)
-    return {"$now": now, "$today": now.date()}
+    return {"$now": now, "$today": now.date(), "$time": now.strftime("%H:%M:%S")}
 
 
 def normalize_args(args: Mapping[str, Any]) -> dict[str, Any]:

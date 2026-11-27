@@ -278,6 +278,11 @@ class FilesystemHandler(Model):
     content: str | None = None
     query: str | None = None
     max_results: int = Field(default=200, ge=1, le=5000)
+    write_mode: Literal["upsert", "create", "replace"] = Field(
+        default="upsert",
+        description="write_text and append_text: upsert creates or updates the file, create fails when it "
+        "already exists, replace fails when it does not.",
+    )
 
 
 class LlmHandler(Model):

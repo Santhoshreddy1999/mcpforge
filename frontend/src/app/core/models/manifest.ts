@@ -145,6 +145,9 @@ export interface RedisHandler {
 export type FilesystemOperation =
   'read_text' | 'write_text' | 'append_text' | 'list_dir' | 'stat' | 'search' | 'delete';
 
+/** write_text / append_text: upsert creates or updates, create fails on existing files, replace on missing ones. */
+export type FilesystemWriteMode = 'upsert' | 'create' | 'replace';
+
 export interface FilesystemHandler {
   type: 'filesystem';
   integration: string;
@@ -153,6 +156,7 @@ export interface FilesystemHandler {
   content?: string | null;
   query?: string | null;
   maxResults?: number;
+  writeMode?: FilesystemWriteMode;
 }
 
 export interface LlmHandler {

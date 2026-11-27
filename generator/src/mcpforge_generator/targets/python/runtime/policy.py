@@ -60,7 +60,7 @@ class HandlerContext:
         self.ctx = ctx
 
     def context_args(self, args: Mapping[str, Any]) -> dict[str, Any]:
-        """Arguments plus the built-in values templates may reference ($now, $today, $principal)."""
+        """Arguments plus the built-in values templates may reference ($now, $today, $time, $principal)."""
         return {**args, **clock_values(), "$principal": self.principal.subject}
 
     def adapter(self, integration_id: str, expected: type[A] = Adapter) -> A:  # type: ignore[assignment]

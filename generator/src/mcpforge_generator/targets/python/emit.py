@@ -200,6 +200,8 @@ def emit_handler(handler: Any, *, write: bool, kind: str, name: str, has_output:
                 op["query"] = handler.query
             if handler.operation in ("list_dir", "search"):
                 op["max_results"] = handler.max_results
+            if handler.operation in ("write_text", "append_text") and handler.write_mode != "upsert":
+                op["write_mode"] = handler.write_mode
             code.constants.append(f"_FILE_OPERATION = {py_pretty(op)}")
             code.body.append(
                 f"_result = await _h.adapter({handler.integration!r}, {cls}).run("
