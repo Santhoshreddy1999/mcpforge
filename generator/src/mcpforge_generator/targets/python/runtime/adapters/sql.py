@@ -13,6 +13,7 @@ import json
 import re
 import ssl
 from collections.abc import Mapping
+from datetime import UTC, date, datetime, time
 from functools import lru_cache
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlsplit
@@ -25,6 +26,28 @@ _PARAM = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _MYSQL_JSON = 245
 
 
+def _parse_date(value: str) -> date:
+    return datetime.fromisoformat(value).date() if len(value) > 10 else date.fromisoformat(value)
+
+
+def _parse_naive_timestamp(value: str) -> datetime:
+    parsed = datetime.fromisoformat(value)
+    return parsed.astimezone(UTC).replace(tzinfo=None) if parsed.tzinfo else parsed
+
+
+def _parse_naive_time(value: str) -> time:
+    return time.fromisoformat(value).replace(tzinfo=None)
+
+
+_PG_TEMPORAL = {
+    "date": _parse_date,
+    "timestamp": _parse_naive_timestamp,
+    "timestamptz": datetime.fromisoformat,
+    "time": _parse_naive_time,
+    "timetz": time.fromisoformat,
+}
+
+
 def _encode_json(value: Any) -> str:
     return value if isinstance(value, str) else json.dumps(value)
 
@@ -33,6 +56,15 @@ async def _init_pg_connection(conn: Any) -> None:
     # asyncpg returns json/jsonb as text by default; tools expose them as structured values.
     for name in ("json", "jsonb"):
         await conn.set_type_codec(name, encoder=_encode_json, decoder=json.loads, schema="pg_catalog")
+
+
+def _utc_row(row: dict[str, Any]) -> dict[str, Any]:
+    # Timestamps without a zone are UTC by convention (MySQL sessions run in UTC); tagging them keeps
+    # outputs valid RFC 3339 date-times, which strict clients require.
+    for key, value in row.items():
+        if isinstance(value, datetime) and value.tzinfo is None:
+            row[key] = value.replace(tzinfo=UTC)
+    return row
 
 
 def _decode_json_columns(row: dict[str, Any], columns: list[str]) -> dict[str, Any]:
@@ -195,7 +227,7 @@ class SqlDatabase(Adapter):
         ssl_ctx = None
         if options.get("ssl", options.get("ssl-mode", "")).lower() in ("1", "true", "required", "verify_identity"):
             ssl_ctx = ssl.create_default_context()
-        init = f"SET SESSION max_execution_time = {int(self.statement_timeout_ms)}"
+        init = f"SET SESSION max_execution_time = {int(self.statement_timeout_ms)}, SESSION time_zone = '+00:00'"
         if self.read_only:
             init += ", SESSION transaction_read_only = 1"
         return await aiomysql.create_pool(
@@ -248,11 +280,30 @@ class SqlDatabase(Adapter):
     async def _run_pg(self, pool: Any, sql: str, params: list[Any], *, mode: str, max_rows: int, write: bool) -> Any:
         async with pool.acquire() as conn:
             async with conn.transaction(readonly=not write):
+                statement = await conn.prepare(sql)
+                params = self._coerce_pg_params(statement.get_parameters(), params)
                 if mode == "execute":
-                    return {"rowcount": _rowcount(await conn.execute(sql, *params))}
-                cursor = await conn.cursor(sql, *params)
+                    await statement.fetch(*params)
+                    return {"rowcount": _rowcount(statement.get_statusmsg())}
+                cursor = await statement.cursor(*params)
                 records = await cursor.fetch(max_rows)
-                return [dict(r) for r in records]
+                return [_utc_row(dict(r)) for r in records]
+
+    def _coerce_pg_params(self, types: Any, params: list[Any]) -> list[Any]:
+        """asyncpg needs date/time objects for temporal parameters; tool inputs carry ISO 8601 strings."""
+        out = list(params)
+        for i, (pg_type, value) in enumerate(zip(types, params, strict=False)):
+            parse = _PG_TEMPORAL.get(pg_type.name)
+            if parse is None or not isinstance(value, str):
+                continue
+            try:
+                out[i] = parse(value.strip())
+            except ValueError:
+                raise self.error(
+                    f"'{value[:40]}' is not a valid {pg_type.name} value; use ISO 8601 (for example 2026-01-31).",
+                    code="invalid_argument",
+                ) from None
+        return out
 
     async def _run_mysql(self, pool: Any, sql: str, params: list[Any], *, mode: str, max_rows: int, write: bool) -> Any:
         import aiomysql
@@ -269,7 +320,7 @@ class SqlDatabase(Adapter):
                     else:
                         rows = await cur.fetchmany(max_rows)
                         json_columns = [d[0] for d in cur.description or () if d[1] == _MYSQL_JSON]
-                        result = [_decode_json_columns(dict(r), json_columns) for r in rows]
+                        result = [_utc_row(_decode_json_columns(dict(r), json_columns)) for r in rows]
                     await conn.commit()
                     return result
                 except BaseException:

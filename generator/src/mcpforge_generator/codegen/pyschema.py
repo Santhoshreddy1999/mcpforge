@@ -171,6 +171,9 @@ class PyTypes:
             if node.examples:
                 args.append(f"examples={py_literal(node.examples)}")
         if node.type == "string" and node.enum is None:
+            if self.mode == "input" and node.format not in _INPUT_FORMATS:
+                # Clients often send identifiers such as ISBNs or phone numbers as JSON numbers.
+                args.append("coerce_numbers_to_str=True")
             if node.min_length is not None:
                 args.append(f"min_length={node.min_length}")
             if node.max_length is not None:
@@ -219,11 +222,17 @@ class PyTypes:
         self, name: str, node: SchemaNode, *, required: bool, hint: str, taken: set[str], allow_alias: bool = True
     ) -> FieldSource:
         py_name, alias = name, None
-        if allow_alias and (name in _SHADOWED or name.startswith("model_")):
-            py_name = f"{name}_"
+        # Pydantic treats leading-underscore names as private attributes, so "_id" needs an alias too.
+        plain = name.isidentifier() and not name.startswith("_")
+        if allow_alias and (not plain or name in _SHADOWED or name.startswith("model_")):
+            base = re.sub(r"\W", "_", name).strip("_") or "field"
+            if base[0].isdigit():
+                base = f"f_{base}"
+            py_name = f"{base}_" if base in _SHADOWED or base.startswith("model_") else base
             while py_name in taken:
                 py_name += "_"
             alias = name
+        taken.add(py_name)
         annotation = self.annotation(node, hint)
         validators = self.validators(node)
         if validators:

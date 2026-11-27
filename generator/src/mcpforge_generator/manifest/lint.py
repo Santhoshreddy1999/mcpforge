@@ -264,12 +264,21 @@ def _check_schema(node: SchemaNode, path: str, r: LintReport, *, top_level: bool
             if req not in props:
                 r.add("error", "unknown_required", f"{path}.required", f"Required property {req!r} is not defined.")
         for name, child in props.items():
-            if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,63}", name):
+            # Tool arguments become Python parameters; nested and output properties can be aliased.
+            if top_level and not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,63}", name):
                 r.add(
                     "error",
                     "invalid_property_name",
                     f"{path}.properties.{name}",
-                    f"Property name {name!r} must start with a letter and contain only letters, digits and _.",
+                    f"Argument name {name!r} must start with a letter and contain only letters, digits and _.",
+                )
+            elif not top_level and not re.fullmatch(r"[A-Za-z_$][A-Za-z0-9_$.-]{0,63}", name):
+                r.add(
+                    "error",
+                    "invalid_property_name",
+                    f"{path}.properties.{name}",
+                    f"Property name {name!r} must be 1-64 characters of letters, digits, _, $, . or -, "
+                    "not starting with a digit.",
                 )
             elif top_level and (name in HARD_KEYWORDS or name == "ctx"):
                 r.add(

@@ -84,6 +84,8 @@ class MongoDatabase(Adapter):
                         connectTimeoutMS=5000,
                         timeoutMS=30000,
                         appname=self.name[:120],
+                        # BSON dates are UTC; aware values serialize as RFC 3339 with an offset.
+                        tz_aware=True,
                     )
         if self.database_name:
             return self._client[self.database_name]

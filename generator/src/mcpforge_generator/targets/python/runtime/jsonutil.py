@@ -2,8 +2,8 @@
 
 Structured templates (paths, query strings, headers, bodies, keys, filters) use ``{param}``.
 A value that is exactly ``"{param}"`` keeps the argument's JSON type; placeholders inside a
-longer string are substituted as text. Free-text templates (LLM prompts, MCP prompts) use
-``{{param}}``.
+longer string are substituted as text. Arguments inside a MongoDB ``$regex`` are escaped so
+they match literally. Free-text templates (LLM prompts, MCP prompts) use ``{{param}}``.
 """
 
 from __future__ import annotations
@@ -100,14 +100,31 @@ def render_structured(template: Any, args: Mapping[str, Any], *, drop_missing: b
     if isinstance(template, Mapping):
         out: dict[str, Any] = {}
         for key, value in template.items():
-            rendered = render_structured(value, args, drop_missing=drop_missing)
-            if drop_missing and rendered is None and isinstance(value, str) and PLACEHOLDER.fullmatch(value):
+            if key == "$regex" and isinstance(value, str):
+                rendered = _render_regex(value, args)
+            else:
+                rendered = render_structured(value, args, drop_missing=drop_missing)
+            if (
+                drop_missing
+                and rendered is None
+                and (isinstance(value, Mapping) or (isinstance(value, str) and PLACEHOLDER.fullmatch(value)))
+            ):
                 continue
             out[str(render_string(str(key), args))] = rendered
+        if "$regex" in template and "$regex" not in out:
+            return None
         return out
     if isinstance(template, list):
         return [render_structured(v, args, drop_missing=drop_missing) for v in template]
     return template
+
+
+def _render_regex(template: str, args: Mapping[str, Any]) -> str | None:
+    """Arguments inside a ``$regex`` match literally; only the template's own text is a pattern."""
+    whole = PLACEHOLDER.fullmatch(template)
+    if whole and args.get(whole.group(1)) is None:
+        return None
+    return PLACEHOLDER.sub(lambda m: re.escape(_text(args.get(m.group(1)))), template)
 
 
 def render_text(template: str | None, args: Mapping[str, Any]) -> str:

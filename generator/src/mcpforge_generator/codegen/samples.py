@@ -77,6 +77,8 @@ def _pattern_sample(pattern: str, fallback: str) -> str:
         "USD",
         "+15555550123",
         "https://example.com",
+        "65f1c0ffee0000000000abcd",
+        "123e4567-e89b-12d3-a456-426614174000",
     ]
     for c in candidates:
         if re.search(pattern, c):
