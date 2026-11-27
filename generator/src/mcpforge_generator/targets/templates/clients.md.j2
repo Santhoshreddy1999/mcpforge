@@ -1,0 +1,91 @@
+# Connecting MCP clients to {{ info.display_name }}
+
+Each file in this folder is a ready-to-merge snippet for one client. Copy the entry under
+`mcpServers` (or the TOML table) into the client's configuration file named below.
+
+{% if info.has_stdio %}
+## Local (stdio)
+
+The client starts the server as a subprocess:
+
+```text
+{{ profile.launch.command }} {{ profile.launch.args | join(" ") }}
+```
+
+{% if not info.options.install_dir %}
+Replace `{{ info.install_dir }}` with the absolute path of this project. {% endif %}Secrets stay
+in the project's `.env` file (loaded with `--env-file`), so client configuration files never contain
+credentials. Run `{{ profile.install }}` once before the first launch, because clients give servers only
+a few seconds to start. If a desktop app cannot find `{{ profile.launch.command }}`, use its absolute path
+(`which {{ profile.launch.command }}`).
+
+| Client | File | Where it goes |
+|---|---|---|
+{% for c in clients if c.mode == "local" %}
+| {{ c.client }} | [`{{ c.path | replace("clients/", "") }}`]({{ c.path | replace("clients/", "") }}) | {{ c.install | md }} |
+{% endfor %}
+
+{% endif %}
+{% if info.has_http %}
+## Remote ({{ "SSE" if info.http_transport == "sse" else "Streamable HTTP" }})
+
+Endpoint: `{{ info.remote_url }}`{% if not info.options.public_url %} (replace with the public URL once deployed){% endif %}.
+
+{% if info.auth.type == "api_key" %}
+The server accepts the keys listed in its `MCP_API_KEYS` variable. Clients read the key from the
+`{{ info.client_key_env }}` environment variable, so it never has to be written into a configuration file:
+
+```bash
+export {{ info.client_key_env }}="<one of the keys in MCP_API_KEYS>"
+```
+{% elif info.auth.type == "oauth2" %}
+The server is an OAuth 2.1 protected resource. Clients that support MCP authorization discover the
+authorization server from `/.well-known/oauth-protected-resource` and sign the user in; no secrets go
+into these files.
+{% else %}
+Authentication is disabled. Only expose this endpoint on a trusted network or behind an
+authenticating proxy.
+{% endif %}
+
+| Client | File | Where it goes |
+|---|---|---|
+{% for c in clients if c.mode == "remote" %}
+| {{ c.client }} | [`{{ c.path | replace("clients/", "") }}`]({{ c.path | replace("clients/", "") }}) | {{ c.install | md }} |
+{% endfor %}
+{% if info.http_transport == "sse" %}
+
+Codex only supports Streamable HTTP for remote servers; use the local configuration there.
+{% endif %}
+
+{% endif %}
+## Command-line setup
+
+{% set launch = profile.launch.command ~ " " ~ (profile.launch.args | join(" ")) %}
+{% set h = info.client_auth_header %}
+{% if info.has_stdio %}
+```bash
+# Claude Code
+claude mcp add --transport stdio {{ info.slug }} -- {{ launch }}
+# Codex
+codex mcp add {{ info.slug }} -- {{ launch }}
+```
+{% endif %}
+{% if info.has_http and info.http_transport != "sse" %}
+
+```bash
+# Claude Code (remote)
+claude mcp add --transport http {{ info.slug }} {{ info.remote_url }}{% if h %} --header "{{ h[0] }}: {{ h[1] }}${{ info.client_key_env }}"{% endif %}
+
+# Gemini CLI (remote)
+gemini mcp add --transport http {{ info.slug }} {{ info.remote_url }}{% if h %} --header "{{ h[0] }}: {{ h[1] }}${{ info.client_key_env }}"{% endif %}
+
+```
+{% endif %}
+
+## Verify the connection
+
+```bash
+{{ profile.inspector }}
+```
+
+The MCP Inspector lists the server's tools, resources and prompts and lets you call them.

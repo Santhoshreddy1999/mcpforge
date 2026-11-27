@@ -22,6 +22,8 @@ dependencies = [
     "langchain-anthropic>=1.7",
     "langchain-google-genai>=4.5",
     "langgraph>=1.2",
+    # Pinned: generated Python is formatted with it, so the version is part of the output contract.
+    "ruff==0.17.6",
 ]
 
 [project.scripts]
@@ -30,7 +32,6 @@ mcpforge-gen = "mcpforge_generator.cli:main"
 [dependency-groups]
 dev = [
     "pytest>=9.2",
-    "ruff>=0.14",
     # Used only by the test-suite to boot generated servers in-process.
     "mcp==2.3.0",
     "redis>=8.2",

@@ -81,7 +81,7 @@ def sql_params(statement: str) -> list[SqlParam]:
             if i > 0 and statement[i - 1] == ":":
                 i += 1
                 continue
-            m = re.match(r"[A-Za-z_][A-Za-z0-9_]*", statement[i + 1:])
+            m = re.match(r"[A-Za-z_][A-Za-z0-9_]*", statement[i + 1 :])
             if m:
                 params.append(SqlParam(m.group(0), i, i + 1 + m.end()))
                 i += 1 + m.end()
@@ -163,8 +163,9 @@ def classify_sql(statement: str) -> tuple[str, list[str]]:
     elif first in _WRITE_FIRST:
         kind = "write"
     else:
-        problems.append(f"Unsupported statement type {first or '(empty)'!r}; only SELECT/WITH/INSERT/UPDATE/DELETE "
-                        "are allowed.")
+        problems.append(
+            f"Unsupported statement type {first or '(empty)'!r}; only SELECT/WITH/INSERT/UPDATE/DELETE are allowed."
+        )
         kind = "forbidden"
     if problems:
         kind = "forbidden"

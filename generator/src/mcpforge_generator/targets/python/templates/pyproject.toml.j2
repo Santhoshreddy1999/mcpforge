@@ -1,0 +1,44 @@
+[project]
+name = {{ info.slug | toml }}
+version = {{ info.version | toml }}
+description = {{ info.description | toml }}
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+{% for dep in dependencies %}
+    {{ dep | toml }},
+{% endfor %}
+]
+
+[project.scripts]
+{{ info.slug }} = "{{ info.python_package }}.server:run"
+
+[dependency-groups]
+dev = [
+{% for dep in dev_dependencies %}
+    {{ dep | toml }},
+{% endfor %}
+]
+
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/{{ info.python_package }}"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+# Code layout is handled by `ruff format`; long literals (descriptions, SQL) come from manifest.yaml.
+ignore = ["E501"]
+
+[tool.ruff.lint.isort]
+known-first-party = [{{ info.python_package | toml }}]

@@ -37,8 +37,9 @@ from .templating import classify_sql, sql_params, structured_refs, text_refs
 
 Severity = Literal["error", "warning", "info"]
 
-_SECRET_KEY = re.compile(r"(authorization|api[-_]?key|token|secret|password|passwd|cookie|session|private[-_]?key)",
-                         re.IGNORECASE)
+_SECRET_KEY = re.compile(
+    r"(authorization|api[-_]?key|token|secret|password|passwd|cookie|session|private[-_]?key)", re.IGNORECASE
+)
 _SECRET_VALUE = re.compile(
     r"(sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{16,}|"
     r"xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{30,}|-----BEGIN [A-Z ]*PRIVATE KEY-----|"
@@ -61,8 +62,13 @@ class Issue:
     hint: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {"severity": self.severity, "code": self.code, "path": self.path, "message": self.message,
-                "hint": self.hint}
+        return {
+            "severity": self.severity,
+            "code": self.code,
+            "path": self.path,
+            "message": self.message,
+            "hint": self.hint,
+        }
 
 
 @dataclass
@@ -85,8 +91,12 @@ class LintReport:
         return not self.errors
 
     def to_dict(self) -> dict[str, Any]:
-        return {"ok": self.ok, "errors": len(self.errors), "warnings": len(self.warnings),
-                "issues": [i.to_dict() for i in self.issues]}
+        return {
+            "ok": self.ok,
+            "errors": len(self.errors),
+            "warnings": len(self.warnings),
+            "issues": [i.to_dict() for i in self.issues],
+        }
 
 
 def lint(manifest: Manifest) -> LintReport:
@@ -98,13 +108,18 @@ def lint(manifest: Manifest) -> LintReport:
     for idx, res in enumerate(manifest.resources):
         _check_resource(manifest, res, f"resources[{idx}]", report)
     for idx, prompt in enumerate(manifest.prompts):
-        _check_prompt(prompt, f"prompts[{idx}]", report)
+        _check_prompt(manifest, prompt, f"prompts[{idx}]", report)
     _check_dependencies(manifest, report)
     _check_auth_and_security(manifest, report)
+    _check_dev_fixtures(manifest, report)
     if not manifest.active_tools and not manifest.active_resources and not manifest.active_prompts:
-        report.add("warning", "empty_server", "tools",
-                   "The server exposes no enabled tools, resources or prompts.",
-                   "Add a tool or enable an existing one.")
+        report.add(
+            "warning",
+            "empty_server",
+            "tools",
+            "The server exposes no enabled tools, resources or prompts.",
+            "Add a tool or enable an existing one.",
+        )
     return report
 
 
@@ -146,40 +161,96 @@ def _check_integrations(m: Manifest, r: LintReport) -> None:
             if parsed.scheme not in ("http", "https") or not parsed.hostname:
                 r.add("error", "invalid_base_url", f"{path}.baseUrl", f"{url!r} is not an absolute http(s) URL.")
             elif parsed.scheme == "http" and parsed.hostname not in ("localhost", "127.0.0.1"):
-                r.add("warning", "insecure_base_url", f"{path}.baseUrl",
-                      "Plain HTTP exposes credentials and data in transit.", "Use https://.")
+                r.add(
+                    "warning",
+                    "insecure_base_url",
+                    f"{path}.baseUrl",
+                    "Plain HTTP exposes credentials and data in transit.",
+                    "Use https://.",
+                )
             if _URL_CREDENTIALS.search(url):
-                r.add("error", "inline_credentials", f"{path}.baseUrl", "Credentials must not be embedded in URLs.",
-                      f"Remove them and set {integ.id.upper()}_TOKEN / _API_KEY via environment variables.")
+                r.add(
+                    "error",
+                    "inline_credentials",
+                    f"{path}.baseUrl",
+                    "Credentials must not be embedded in URLs.",
+                    f"Remove them and set {integ.id.upper()}_TOKEN / _API_KEY via environment variables.",
+                )
             if not integ.verify_tls:
-                r.add("warning", "tls_verification_disabled", f"{path}.verifyTls",
-                      "TLS certificate verification is disabled.")
+                r.add(
+                    "warning",
+                    "tls_verification_disabled",
+                    f"{path}.verifyTls",
+                    "TLS certificate verification is disabled.",
+                )
             if integ.allow_private_network:
-                r.add("warning", "private_network_allowed", f"{path}.allowPrivateNetwork",
-                      "Requests to private/loopback networks are allowed; this weakens SSRF protection.")
+                r.add(
+                    "warning",
+                    "private_network_allowed",
+                    f"{path}.allowPrivateNetwork",
+                    "Requests to private/loopback networks are allowed; this weakens SSRF protection.",
+                )
             auth = integ.auth
             if auth.type == "api_key_header" and not auth.header_name:
-                r.add("error", "missing_header_name", f"{path}.auth.headerName",
-                      "api_key_header auth needs headerName.")
+                r.add(
+                    "error", "missing_header_name", f"{path}.auth.headerName", "api_key_header auth needs headerName."
+                )
             if auth.type == "api_key_query" and not auth.query_param:
-                r.add("error", "missing_query_param", f"{path}.auth.queryParam",
-                      "api_key_query auth needs queryParam.")
+                r.add("error", "missing_query_param", f"{path}.auth.queryParam", "api_key_query auth needs queryParam.")
             for hk, hv in integ.headers.items():
                 _check_inline_secret(hk, hv, f"{path}.headers.{hk}", r)
         elif isinstance(integ, SqlIntegration) and integ.pool_min > integ.pool_max:
             r.add("error", "invalid_pool", f"{path}.poolMin", "poolMin must be <= poolMax.")
         elif isinstance(integ, FilesystemIntegration) and integ.root.strip() in ("/", "\\", "~", "C:\\"):
-            r.add("error", "filesystem_root_too_broad", f"{path}.root",
-                  "Exposing the filesystem root is not allowed.", "Point root at a dedicated data directory.")
+            r.add(
+                "error",
+                "filesystem_root_too_broad",
+                f"{path}.root",
+                "Exposing the filesystem root is not allowed.",
+                "Point root at a dedicated data directory.",
+            )
+
+
+_FIXTURE_TYPES = {"sql": ("postgres", "mysql"), "mongo": ("mongodb",), "redis": ("redis",), "files": ("filesystem",)}
+
+
+def _check_dev_fixtures(m: Manifest, r: LintReport) -> None:
+    fixtures = m.dev_fixtures
+    for kind, types in _FIXTURE_TYPES.items():
+        for integ_id in getattr(fixtures, kind):
+            integ = m.integration(integ_id)
+            if integ is None or integ.type not in types:
+                r.add(
+                    "error",
+                    "invalid_fixture_target",
+                    f"devFixtures.{kind}.{integ_id}",
+                    f"{integ_id!r} is not a {' or '.join(types)} integration.",
+                )
+    for integ_id, entries in fixtures.files.items():
+        for rel in entries:
+            parts = rel.replace("\\", "/").split("/")
+            if rel.startswith(("/", "\\", "~")) or ".." in parts or ":" in parts[0] or not rel.strip():
+                r.add(
+                    "error",
+                    "invalid_fixture_path",
+                    f"devFixtures.files.{integ_id}",
+                    f"Fixture path {rel!r} must be relative and stay inside the integration root.",
+                )
 
 
 def _check_inline_secret(key: str, value: Any, path: str, r: LintReport) -> None:
     if not isinstance(value, str):
         return
-    if _SECRET_VALUE.search(value) or (_SECRET_KEY.search(key) and value and "{" not in value
-                                       and not value.startswith("${")):
-        r.add("error", "inline_secret", path, "A credential appears to be stored inline in the manifest.",
-              "Credentials are read from environment variables; remove the value from the manifest.")
+    if _SECRET_VALUE.search(value) or (
+        _SECRET_KEY.search(key) and value and "{" not in value and not value.startswith("${")
+    ):
+        r.add(
+            "error",
+            "inline_secret",
+            path,
+            "A credential appears to be stored inline in the manifest.",
+            "Credentials are read from environment variables; remove the value from the manifest.",
+        )
 
 
 def _schema_props(schema: SchemaNode) -> dict[str, SchemaNode]:
@@ -194,11 +265,20 @@ def _check_schema(node: SchemaNode, path: str, r: LintReport, *, top_level: bool
                 r.add("error", "unknown_required", f"{path}.required", f"Required property {req!r} is not defined.")
         for name, child in props.items():
             if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,63}", name):
-                r.add("error", "invalid_property_name", f"{path}.properties.{name}",
-                      f"Property name {name!r} must start with a letter and contain only letters, digits and _.")
+                r.add(
+                    "error",
+                    "invalid_property_name",
+                    f"{path}.properties.{name}",
+                    f"Property name {name!r} must start with a letter and contain only letters, digits and _.",
+                )
             elif top_level and (name in HARD_KEYWORDS or name == "ctx"):
-                r.add("error", "reserved_property_name", f"{path}.properties.{name}",
-                      f"Argument name {name!r} is reserved.", f"Rename it, e.g. {name}_value, and map it in the handler.")
+                r.add(
+                    "error",
+                    "reserved_property_name",
+                    f"{path}.properties.{name}",
+                    f"Argument name {name!r} is reserved.",
+                    f"Rename it, e.g. {name}_value, and map it in the handler.",
+                )
             _check_schema(child, f"{path}.properties.{name}", r)
     elif node.properties or node.required:
         r.add("error", "properties_on_non_object", path, "properties/required are only valid on object schemas.")
@@ -214,14 +294,19 @@ def _check_schema(node: SchemaNode, path: str, r: LintReport, *, top_level: bool
     if node.enum is not None:
         expected = {"string": str, "integer": int, "number": (int, float)}.get(node.type)
         if expected is None or not all(isinstance(v, expected) and not isinstance(v, bool) for v in node.enum):
-            r.add("error", "invalid_enum", path, f"enum values must all be of type {node.type} (string/integer/number).")
+            r.add(
+                "error", "invalid_enum", path, f"enum values must all be of type {node.type} (string/integer/number)."
+            )
     if node.pattern:
         try:
             re.compile(node.pattern)
         except re.error as exc:
             r.add("error", "invalid_pattern", f"{path}.pattern", f"Invalid regular expression: {exc}.")
-    for lo, hi, label in ((node.min_length, node.max_length, "Length"), (node.min_items, node.max_items, "Items"),
-                          (node.minimum, node.maximum, "imum")):
+    for lo, hi, label in (
+        (node.min_length, node.max_length, "Length"),
+        (node.min_items, node.max_items, "Items"),
+        (node.minimum, node.maximum, "imum"),
+    ):
         if lo is not None and hi is not None and lo > hi:
             r.add("error", "invalid_range", path, f"min{label} is greater than max{label}.")
     if node.type in ("string",) and (node.minimum is not None or node.maximum is not None):
@@ -236,76 +321,189 @@ def _check_tool(m: Manifest, t: ToolSpec, path: str, r: LintReport) -> None:
         _check_schema(t.output, f"{path}.output", r)
     params = set(_schema_props(t.input))
     if len(t.description) < 20:
-        r.add("warning", "short_description", f"{path}.description",
-              "Short descriptions make it hard for models to choose the right tool.",
-              "Explain what the tool does, when to use it and what it returns.")
+        r.add(
+            "warning",
+            "short_description",
+            f"{path}.description",
+            "Short descriptions make it hard for models to choose the right tool.",
+            "Explain what the tool does, when to use it and what it returns.",
+        )
     for pname, pnode in _schema_props(t.input).items():
         if not pnode.description:
-            r.add("info", "undocumented_parameter", f"{path}.input.properties.{pname}",
-                  f"Parameter {pname!r} has no description.")
+            r.add(
+                "info",
+                "undocumented_parameter",
+                f"{path}.input.properties.{pname}",
+                f"Parameter {pname!r} has no description.",
+            )
     if t.requires_approval:
         if t.approval.status == "pending" or t.approval.status == "not_required":
-            r.add("warning", "approval_pending", f"{path}.approval",
-                  f"{t.operation.title()} tool {t.name!r} is not approved and will not be registered.",
-                  "Review the tool and approve it to enable it in generated servers.")
+            r.add(
+                "warning",
+                "approval_pending",
+                f"{path}.approval",
+                f"{t.operation.title()} tool {t.name!r} is not approved and will not be registered.",
+                "Review the tool and approve it to enable it in generated servers.",
+            )
         elif t.approval.status == "rejected":
             r.add("info", "approval_rejected", f"{path}.approval", f"Tool {t.name!r} was rejected and is excluded.")
     if t.annotations is not None and t.annotations.read_only_hint and t.operation != "read":
-        r.add("error", "annotation_mismatch", f"{path}.annotations",
-              "readOnlyHint is true but the tool performs writes.")
+        r.add(
+            "error", "annotation_mismatch", f"{path}.annotations", "readOnlyHint is true but the tool performs writes."
+        )
     if t.operation == "destructive" and not t.access.scopes and m.auth.type != "none":
-        r.add("warning", "destructive_without_scope", f"{path}.access.scopes",
-              "Destructive tools should require a dedicated scope.")
+        r.add(
+            "warning",
+            "destructive_without_scope",
+            f"{path}.access.scopes",
+            "Destructive tools should require a dedicated scope.",
+        )
     _check_handler(m, t.handler, params, path, r, operation=t.operation, tool=t)
+    _check_output_shape(t, path, r)
+
+
+def handler_result_shape(h: Any) -> Literal["array", "object", "scalar", "any"]:
+    """The JSON shape a handler produces, used to sanity-check declared output schemas."""
+    match h:
+        case SqlHandler():
+            return {"many": "array", "one": "object", "execute": "object"}.get(h.mode, "scalar")  # type: ignore[return-value]
+        case MongoHandler():
+            return "array" if h.operation in ("find", "aggregate") else "scalar" if h.operation == "count" else "object"
+        case RedisHandler():
+            if h.command in ("lrange", "smembers", "scan"):
+                return "array"
+            if h.command in ("hgetall", "set", "delete", "hset", "lpush", "sadd"):
+                return "object"
+            return "scalar"
+        case FilesystemHandler():
+            return "array" if h.operation in ("list_dir", "search") else "object"
+    return "any"
+
+
+def _check_output_shape(t: ToolSpec, path: str, r: LintReport) -> None:
+    if t.output is None:
+        return
+    shape = handler_result_shape(t.handler)
+    declared = t.output.type
+    if (shape == "array" and declared != "array") or (shape == "object" and declared != "object"):
+        r.add(
+            "warning",
+            "output_shape_mismatch",
+            f"{path}.output",
+            f"The {t.handler.type} handler returns {'a list' if shape == 'array' else 'an object'}, "
+            f"but the output schema is {declared!r}; calls will fail output validation.",
+            "Make the output schema an array of rows/documents."
+            if shape == "array"
+            else "Make the output schema an object.",
+        )
 
 
 def _check_resource(m: Manifest, res: ResourceSpec, path: str, r: LintReport) -> None:
     template_vars = set(re.findall(r"\{([A-Za-z_][A-Za-z0-9_]*)\}", res.uri))
     for var in template_vars:
-        if var in HARD_KEYWORDS:
+        if var in HARD_KEYWORDS or var == "ctx":
             r.add("error", "reserved_property_name", f"{path}.uri", f"URI variable {var!r} is reserved.")
+    for var in sorted(set(res.parameter_types) - template_vars):
+        r.add(
+            "error",
+            "unknown_uri_variable",
+            f"{path}.parameterTypes.{var}",
+            f"{var!r} is not a variable of the URI template {res.uri!r}.",
+        )
     if isinstance(res.handler, SqlHandler):
         kind, _ = classify_sql(res.handler.statement)
         if kind == "write":
             r.add("error", "resource_writes", f"{path}.handler", "Resources must be read-only.")
+        for var in sorted(template_vars - set(res.parameter_types)):
+            cast = rf"CAST\s*\(\s*:{var}\s+AS\b|:{var}::"
+            if re.search(cast, res.handler.statement, re.IGNORECASE):
+                r.add(
+                    "warning",
+                    "untyped_uri_variable",
+                    f"{path}.parameterTypes",
+                    f"URI variable {var!r} is cast in SQL but arrives as a string; drivers such as asyncpg "
+                    "reject strings for typed parameters.",
+                    f"Declare parameterTypes: {{{var}: integer}} (or number/boolean) and drop the cast.",
+                )
     if isinstance(res.handler, HttpHandler) and res.handler.method != "GET":
         r.add("error", "resource_writes", f"{path}.handler.method", "Resources may only use GET requests.")
     if isinstance(res.handler, (MongoHandler, RedisHandler, FilesystemHandler)):
         op = getattr(res.handler, "operation", None) or getattr(res.handler, "command", None)
-        if op in {"insert_one", "update_one", "delete_one", "set", "delete", "incr", "expire", "hset", "lpush", "sadd",
-                  "write_text", "append_text"}:
+        if op in {
+            "insert_one",
+            "update_one",
+            "delete_one",
+            "set",
+            "delete",
+            "incr",
+            "expire",
+            "hset",
+            "lpush",
+            "sadd",
+            "write_text",
+            "append_text",
+        }:
             r.add("error", "resource_writes", f"{path}.handler", "Resources must be read-only.")
     _check_handler(m, res.handler, template_vars, path, r, operation="read", tool=None)
 
 
-def _check_prompt(p: PromptSpec, path: str, r: LintReport) -> None:
+def _check_prompt(m: Manifest, p: PromptSpec, path: str, r: LintReport) -> None:
     args = {a.name for a in p.arguments}
+    for idx, arg in enumerate(p.arguments):
+        if m.runtime.language == "python" and arg.name in HARD_KEYWORDS:
+            r.add(
+                "error",
+                "reserved_argument_name",
+                f"{path}.arguments[{idx}].name",
+                f"Prompt argument name {arg.name!r} is a reserved word.",
+            )
+    for name in _dupes([a.name for a in p.arguments]):
+        r.add("error", "duplicate_argument", f"{path}.arguments", f"Prompt argument {name!r} is declared twice.")
     for idx, msg in enumerate(p.messages):
         for ref in text_refs(msg.content) - args:
-            r.add("error", "unknown_placeholder", f"{path}.messages[{idx}]",
-                  f"Placeholder {{{{{ref}}}}} does not match any prompt argument.")
+            r.add(
+                "error",
+                "unknown_placeholder",
+                f"{path}.messages[{idx}]",
+                f"Placeholder {{{{{ref}}}}} does not match any prompt argument.",
+            )
 
 
 def _check_refs(refs: set[str], params: set[str], path: str, r: LintReport) -> None:
     for ref in sorted(refs - params):
-        r.add("error", "unknown_placeholder", path, f"Placeholder {{{ref}}} does not match any input parameter.",
-              f"Available parameters: {', '.join(sorted(params)) or '(none)'}.")
+        r.add(
+            "error",
+            "unknown_placeholder",
+            path,
+            f"Placeholder {{{ref}}} does not match any input parameter.",
+            f"Available parameters: {', '.join(sorted(params)) or '(none)'}.",
+        )
 
 
-def _check_handler(m: Manifest, h: Any, params: set[str], path: str, r: LintReport, *, operation: str,
-                   tool: ToolSpec | None) -> None:
+def _check_handler(
+    m: Manifest, h: Any, params: set[str], path: str, r: LintReport, *, operation: str, tool: ToolSpec | None
+) -> None:
     hpath = f"{path}.handler"
     integ = m.integration(h.integration) if hasattr(h, "integration") else None
     if hasattr(h, "integration") and integ is None:
         r.add("error", "unknown_integration", f"{hpath}.integration", f"Integration {h.integration!r} does not exist.")
         return
-    expected = {HttpHandler: (RestIntegration, "rest"), SqlHandler: (SqlIntegration, "postgres or mysql"),
-                MongoHandler: (MongoIntegration, "mongodb"), RedisHandler: (RedisIntegration, "redis"),
-                FilesystemHandler: (FilesystemIntegration, "filesystem"), LlmHandler: (LlmIntegration, "llm")}
+    expected = {
+        HttpHandler: (RestIntegration, "rest"),
+        SqlHandler: (SqlIntegration, "postgres or mysql"),
+        MongoHandler: (MongoIntegration, "mongodb"),
+        RedisHandler: (RedisIntegration, "redis"),
+        FilesystemHandler: (FilesystemIntegration, "filesystem"),
+        LlmHandler: (LlmIntegration, "llm"),
+    }
     for handler_type, (integ_type, label) in expected.items():
         if isinstance(h, handler_type) and not isinstance(integ, integ_type):
-            r.add("error", "integration_type_mismatch", f"{hpath}.integration",
-                  f"{h.type} handlers need a {label} integration, got {integ.type!r}.")  # type: ignore[union-attr]
+            r.add(
+                "error",
+                "integration_type_mismatch",
+                f"{hpath}.integration",
+                f"{h.type} handlers need a {label} integration, got {integ.type!r}.",
+            )  # type: ignore[union-attr]
             return
 
     writes = False
@@ -313,9 +511,13 @@ def _check_handler(m: Manifest, h: Any, params: set[str], path: str, r: LintRepo
         case HttpHandler():
             _check_refs(structured_refs([h.path, h.query, h.headers, h.body]), params, hpath, r)
             if not h.path.startswith("/") or h.path.startswith("//"):
-                r.add("error", "absolute_path", f"{hpath}.path",
-                      "Handler paths must start with a single '/' and are always relative to the integration "
-                      "baseUrl, so tool input can never change the request host.")
+                r.add(
+                    "error",
+                    "absolute_path",
+                    f"{hpath}.path",
+                    "Handler paths must start with a single '/' and are always relative to the integration "
+                    "baseUrl, so tool input can never change the request host.",
+                )
             for hk, hv in h.headers.items():
                 _check_inline_secret(hk, hv, f"{hpath}.headers.{hk}", r)
             writes = h.method != "GET"
@@ -324,26 +526,49 @@ def _check_handler(m: Manifest, h: Any, params: set[str], path: str, r: LintRepo
         case SqlHandler():
             kind, problems = classify_sql(h.statement)
             for p in problems:
-                r.add("error", "unsafe_sql", f"{hpath}.statement", p,
-                      "Generated servers only run single parameterized DML statements.")
+                r.add(
+                    "error",
+                    "unsafe_sql",
+                    f"{hpath}.statement",
+                    p,
+                    "Generated servers only run single parameterized DML statements.",
+                )
             names = {p.name for p in sql_params(h.statement)}
             _check_refs(names, params, f"{hpath}.statement", r)
             if re.search(r"\{[A-Za-z_][A-Za-z0-9_]*\}", h.statement):
-                r.add("error", "sql_interpolation", f"{hpath}.statement",
-                      "SQL must use :param bind parameters, never string interpolation.")
+                r.add(
+                    "error",
+                    "sql_interpolation",
+                    f"{hpath}.statement",
+                    "SQL must use :param bind parameters, never string interpolation.",
+                )
             writes = kind == "write"
             if writes and h.mode in ("many", "one", "scalar") and not re.search(r"\bRETURNING\b", h.statement, re.I):
-                r.add("warning", "write_without_returning", f"{hpath}.mode",
-                      "Write statements return no rows unless they use RETURNING; consider mode 'execute'.")
+                r.add(
+                    "warning",
+                    "write_without_returning",
+                    f"{hpath}.mode",
+                    "Write statements return no rows unless they use RETURNING; consider mode 'execute'.",
+                )
             if kind == "read" and h.mode == "execute":
                 r.add("warning", "read_with_execute", f"{hpath}.mode", "A SELECT with mode 'execute' returns no rows.")
             if writes and isinstance(integ, SqlIntegration) and integ.read_only:
-                r.add("error", "write_on_read_only_integration", f"{hpath}.statement",
-                      f"Integration {integ.id!r} is read-only.",
-                      "Set readOnly: false on the integration after confirming the database user's privileges.")
+                r.add(
+                    "error",
+                    "write_on_read_only_integration",
+                    f"{hpath}.statement",
+                    f"Integration {integ.id!r} is read-only.",
+                    "Set readOnly: false on the integration after confirming the database user's privileges.",
+                )
         case MongoHandler():
-            _check_refs(structured_refs([h.filter, h.document, h.update, h.pipeline,
-                                         h.limit if isinstance(h.limit, str) else None]), params, hpath, r)
+            _check_refs(
+                structured_refs(
+                    [h.filter, h.document, h.update, h.pipeline, h.limit if isinstance(h.limit, str) else None]
+                ),
+                params,
+                hpath,
+                r,
+            )
             for op in sorted(_mongo_operators([h.filter, h.update, h.pipeline]) & _MONGO_FORBIDDEN_OPS):
                 r.add("error", "unsafe_mongo_operator", hpath, f"MongoDB operator {op} is not allowed.")
             writes = h.operation in ("insert_one", "update_one", "delete_one")
@@ -381,28 +606,52 @@ def _check_handler(m: Manifest, h: Any, params: set[str], path: str, r: LintRepo
             pass
         case CodeHandler():
             if h.language != m.runtime.language:
-                r.add("error", "code_language_mismatch", f"{hpath}.language",
-                      f"Code handler is {h.language} but the server runtime is {m.runtime.language}.")
+                r.add(
+                    "error",
+                    "code_language_mismatch",
+                    f"{hpath}.language",
+                    f"Code handler is {h.language} but the server runtime is {m.runtime.language}.",
+                )
             if _FORBIDDEN_CODE.search(h.source):
-                r.add("error", "unsafe_code", f"{hpath}.source",
-                      "Code handlers may not use eval/exec, dynamic imports or spawn processes.")
+                r.add(
+                    "error",
+                    "unsafe_code",
+                    f"{hpath}.source",
+                    "Code handlers may not use eval/exec, dynamic imports or spawn processes.",
+                )
             if h.status == "scaffold":
-                r.add("warning", "scaffold_code", hpath,
-                      "This handler is a scaffold; the generated tool reports 'not implemented' until it is completed.")
+                r.add(
+                    "warning",
+                    "scaffold_code",
+                    hpath,
+                    "This handler is a scaffold; the generated tool reports 'not implemented' until it is completed.",
+                )
             if h.language == "python" and not re.search(r"^async def handler\(", h.source, re.M):
-                r.add("error", "code_entrypoint", f"{hpath}.source",
-                      "Python code handlers must define `async def handler(args, ctx)`.")
+                r.add(
+                    "error",
+                    "code_entrypoint",
+                    f"{hpath}.source",
+                    "Python code handlers must define `async def handler(args, ctx)`.",
+                )
             if h.language == "typescript" and not re.search(r"export (async function handler|const handler)", h.source):
-                r.add("error", "code_entrypoint", f"{hpath}.source",
-                      "TypeScript code handlers must `export async function handler(args, ctx)`.")
+                r.add(
+                    "error",
+                    "code_entrypoint",
+                    f"{hpath}.source",
+                    "TypeScript code handlers must `export async function handler(args, ctx)`.",
+                )
             writes = operation != "read"
 
     if tool is None:
         return
     if writes and operation == "read":
-        r.add("error", "undeclared_write", f"{path}.operation",
-              f"Tool {tool.name!r} performs writes but is declared as 'read'.",
-              "Declare operation 'write' (or 'destructive') so it goes through approval.")
+        r.add(
+            "error",
+            "undeclared_write",
+            f"{path}.operation",
+            f"Tool {tool.name!r} performs writes but is declared as 'read'.",
+            "Declare operation 'write' (or 'destructive') so it goes through approval.",
+        )
     deletes = (
         (isinstance(h, SqlHandler) and re.match(r"\s*DELETE\b", h.statement, re.I))
         or (isinstance(h, HttpHandler) and h.method == "DELETE")
@@ -411,8 +660,12 @@ def _check_handler(m: Manifest, h: Any, params: set[str], path: str, r: LintRepo
         or (isinstance(h, FilesystemHandler) and h.operation == "delete")
     )
     if deletes and operation != "destructive":
-        r.add("warning", "delete_not_destructive", f"{path}.operation",
-              "Tools that delete data should be declared 'destructive'.")
+        r.add(
+            "warning",
+            "delete_not_destructive",
+            f"{path}.operation",
+            "Tools that delete data should be declared 'destructive'.",
+        )
 
 
 def _mongo_operators(value: Any) -> set[str]:
@@ -436,8 +689,12 @@ def _check_dependencies(m: Manifest, r: LintReport) -> None:
             if dep not in names:
                 r.add("error", "unknown_dependency", f"tools[{idx}].dependsOn", f"Tool {dep!r} does not exist.")
             elif t.enabled and not next(x for x in m.tools if x.name == dep).enabled:
-                r.add("warning", "disabled_dependency", f"tools[{idx}].dependsOn",
-                      f"Tool {t.name!r} depends on disabled tool {dep!r}.")
+                r.add(
+                    "warning",
+                    "disabled_dependency",
+                    f"tools[{idx}].dependsOn",
+                    f"Tool {t.name!r} depends on disabled tool {dep!r}.",
+                )
     visiting: set[str] = set()
     done: set[str] = set()
 
@@ -445,7 +702,7 @@ def _check_dependencies(m: Manifest, r: LintReport) -> None:
         if n in done or n not in graph:
             return
         if n in visiting:
-            cycle = " -> ".join([*trail[trail.index(n):], n])
+            cycle = " -> ".join([*trail[trail.index(n) :], n])
             r.add("error", "dependency_cycle", "tools", f"Tool dependency cycle: {cycle}.")
             return
         visiting.add(n)
@@ -460,27 +717,53 @@ def _check_dependencies(m: Manifest, r: LintReport) -> None:
 
 def _check_auth_and_security(m: Manifest, r: LintReport) -> None:
     if m.has_http and m.auth.type == "none":
-        r.add("warning", "unauthenticated_http", "auth.type",
-              "HTTP transport is enabled without authentication; anyone who can reach the server can call tools.",
-              "Use api_key or oauth2 auth for any server reachable over a network.")
+        r.add(
+            "warning",
+            "unauthenticated_http",
+            "auth.type",
+            "HTTP transport is enabled without authentication; anyone who can reach the server can call tools.",
+            "Use api_key or oauth2 auth for any server reachable over a network.",
+        )
     has_writes = any(t.operation != "read" for t in m.active_tools)
     if has_writes and m.auth.type == "none" and m.has_http:
-        r.add("warning", "unauthenticated_writes", "auth.type",
-              "Write tools are exposed over HTTP without authentication.")
+        r.add(
+            "warning",
+            "unauthenticated_writes",
+            "auth.type",
+            "Write tools are exposed over HTTP without authentication.",
+        )
     if m.auth.type == "oauth2" and m.auth.oauth2 is not None:
         for key in ("issuer_url", "jwks_url"):
             url = getattr(m.auth.oauth2, key)
             if not url.startswith("https://") and not url.startswith("http://localhost"):
                 r.add("error", "insecure_oauth_url", f"auth.oauth2.{key}", "OAuth endpoints must use https.")
     if "sse" in m.runtime.transports:
-        r.add("info", "legacy_sse", "runtime.transports",
-              "SSE is a legacy transport kept for older clients; prefer streamable-http.")
+        r.add(
+            "info",
+            "legacy_sse",
+            "runtime.transports",
+            "SSE is a legacy transport kept for older clients; prefer streamable-http.",
+        )
     if m.runtime.language == "typescript" and "sse" in m.runtime.transports:
-        r.add("error", "unsupported_transport", "runtime.transports",
-              "The TypeScript target does not generate the legacy SSE transport.")
+        r.add(
+            "error",
+            "unsupported_transport",
+            "runtime.transports",
+            "The TypeScript target does not generate the legacy SSE transport.",
+        )
     scopes_in_use = {s for t in m.active_tools for s in t.access.scopes}
     if m.auth.type == "none" and scopes_in_use:
         r.add("info", "scopes_without_auth", "auth.type", "Tool scopes are only enforced when authentication is on.")
+    if m.auth.type != "none":
+        for idx, t in enumerate(m.tools):
+            if t.enabled and not t.access.required:
+                r.add(
+                    "warning",
+                    "anonymous_tool",
+                    f"tools[{idx}].access.required",
+                    f"Tool {t.name!r} can be called without credentials, and the server then accepts "
+                    "unauthenticated MCP sessions (other tools still require credentials).",
+                )
     for idx, e in enumerate(m.env):
         if e.secret and e.default:
             r.add("error", "secret_default", f"env[{idx}].default", "Secret variables cannot have defaults.")

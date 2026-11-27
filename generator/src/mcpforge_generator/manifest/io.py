@@ -22,8 +22,9 @@ def parse_manifest_text(text: str) -> dict[str, Any]:
 def load_manifest(source: str | Path | dict[str, Any]) -> Manifest:
     if isinstance(source, dict):
         data = source
-    elif isinstance(source, Path) or (isinstance(source, str) and "\n" not in source and source.endswith(
-            (".json", ".yaml", ".yml"))):
+    elif isinstance(source, Path) or (
+        isinstance(source, str) and "\n" not in source and source.endswith((".json", ".yaml", ".yml"))
+    ):
         data = parse_manifest_text(Path(source).read_text(encoding="utf-8"))
     else:
         data = parse_manifest_text(str(source))

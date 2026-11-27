@@ -88,9 +88,7 @@ class SchemaNode(BaseModel):
         )
 
 
-def object_schema(
-    properties: dict[str, SchemaNode] | None = None, required: list[str] | None = None
-) -> SchemaNode:
+def object_schema(properties: dict[str, SchemaNode] | None = None, required: list[str] | None = None) -> SchemaNode:
     return SchemaNode(type="object", properties=properties or {}, required=required or [])
 
 
@@ -108,9 +106,7 @@ class IntegrationBase(Model):
 
 
 class RestAuth(Model):
-    type: Literal["none", "bearer", "api_key_header", "api_key_query", "basic", "oauth2_client_credentials"] = (
-        "none"
-    )
+    type: Literal["none", "bearer", "api_key_header", "api_key_query", "basic", "oauth2_client_credentials"] = "none"
     header_name: str | None = Field(default=None, max_length=100)
     query_param: str | None = Field(default=None, max_length=100)
     scheme: str | None = Field(default=None, max_length=40, description="Authorization scheme for bearer auth.")
@@ -231,8 +227,21 @@ class RedisHandler(Model):
     type: Literal["redis"] = "redis"
     integration: Identifier
     command: Literal[
-        "get", "set", "delete", "exists", "incr", "expire", "ttl", "hget", "hset", "hgetall",
-        "lpush", "lrange", "sadd", "smembers", "scan",
+        "get",
+        "set",
+        "delete",
+        "exists",
+        "incr",
+        "expire",
+        "ttl",
+        "hget",
+        "hset",
+        "hgetall",
+        "lpush",
+        "lrange",
+        "sadd",
+        "smembers",
+        "scan",
     ] = "get"
     key: str = Field(default="{key}", max_length=500)
     field: str | None = None
@@ -280,7 +289,13 @@ class CodeHandler(Model):
 
 
 Handler = Annotated[
-    HttpHandler | SqlHandler | MongoHandler | RedisHandler | FilesystemHandler | LlmHandler | StaticHandler
+    HttpHandler
+    | SqlHandler
+    | MongoHandler
+    | RedisHandler
+    | FilesystemHandler
+    | LlmHandler
+    | StaticHandler
     | CodeHandler,
     Field(discriminator="type"),
 ]
@@ -321,7 +336,7 @@ class ToolTestCase(Model):
     mock: dict[str, Any] | None = Field(
         default=None,
         description="Handler-specific canned response: http {status, body, headers}; sql {rows, rowcount}; "
-        "mongo {documents, result}; redis {value}; llm {text}.",
+        "mongo {documents, result}; redis {value}; llm {text}; filesystem {files: {path: content}} seeds the store.",
     )
     expect_error: bool = False
     expect: dict[str, Any] | None = Field(default=None, description="Subset that the structured result must contain.")
@@ -362,6 +377,9 @@ class ResourceSpec(Model):
     description: str = Field(default="", max_length=4000)
     mime_type: str = Field(default="application/json", max_length=100)
     enabled: bool = True
+    parameter_types: dict[str, Literal["string", "integer", "number", "boolean"]] = Field(
+        default_factory=dict, description="Types of URI template variables; variables default to string."
+    )
     handler: Handler
     access: AccessPolicy = Field(default_factory=AccessPolicy)
 
@@ -401,7 +419,9 @@ class Metadata(Model):
 
 
 class HttpSettings(Model):
-    host: str = "0.0.0.0"  # noqa: S104 - container default; overridable via MCP_HOST
+    host: str = Field(
+        default="127.0.0.1", description="Bind address for local runs; container images set MCP_HOST=0.0.0.0."
+    )
     port: int = Field(default=8000, ge=1, le=65535)
     path: str = Field(default="/mcp", pattern=r"^/[A-Za-z0-9/_-]*$")
     stateless: bool = True
@@ -480,7 +500,11 @@ class SecuritySpec(Model):
 
 
 class TelemetrySpec(Model):
-    enabled: bool = False
+    enabled: bool = Field(
+        default=True,
+        description="Include the optional MCPForge execution reporter. It stays dormant unless MCPFORGE_TELEMETRY_URL "
+        "and MCPFORGE_API_KEY are set, and only reports call metadata (never arguments or results).",
+    )
 
 
 class ObservabilitySpec(Model):

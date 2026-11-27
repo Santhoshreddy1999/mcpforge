@@ -184,6 +184,7 @@ resources:
   - uri: bikes://{bike_id}/summary
     name: bike_summary
     description: Latest odometer, fuel efficiency and last service for a bike.
+    parameterTypes: { bike_id: integer }
     handler:
       type: sql
       integration: bikes_db
@@ -192,7 +193,7 @@ resources:
         SELECT b.id, b.name,
                (SELECT MAX(odometer_km)::float FROM fuel_records WHERE bike_id = b.id) AS odometer_km,
                (SELECT MAX(serviced_at) FROM service_records WHERE bike_id = b.id) AS last_service
-        FROM bikes b WHERE b.id = CAST(:bike_id AS integer)
+        FROM bikes b WHERE b.id = :bike_id
 prompts:
   - name: monthly_report
     description: Draft a monthly cost and efficiency report for a bike.
