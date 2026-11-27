@@ -1,0 +1,15 @@
+node_modules
+dist
+.angular
+coverage
+e2e
+test-results
+playwright-report
+blob-report
+playwright.config.ts
+*.log
+.vscode
+.idea
+.DS_Store
+Dockerfile
+.dockerignore

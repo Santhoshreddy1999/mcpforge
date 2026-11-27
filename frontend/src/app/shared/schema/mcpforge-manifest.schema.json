@@ -1,0 +1,2957 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://mcpforge.dev/schemas/manifest-v1.json",
+  "title": "Manifest",
+  "$defs": {
+    "AccessPolicy": {
+      "additionalProperties": false,
+      "properties": {
+        "required": {
+          "default": true,
+          "title": "Required",
+          "type": "boolean"
+        },
+        "scopes": {
+          "items": {
+            "pattern": "^[A-Za-z0-9_.:*-]{1,100}$",
+            "type": "string"
+          },
+          "title": "Scopes",
+          "type": "array"
+        }
+      },
+      "title": "AccessPolicy",
+      "type": "object"
+    },
+    "ApiKeyAuth": {
+      "additionalProperties": false,
+      "properties": {
+        "header": {
+          "default": "authorization",
+          "enum": [
+            "authorization",
+            "x-api-key"
+          ],
+          "title": "Header",
+          "type": "string"
+        }
+      },
+      "title": "ApiKeyAuth",
+      "type": "object"
+    },
+    "Approval": {
+      "additionalProperties": false,
+      "properties": {
+        "status": {
+          "default": "not_required",
+          "enum": [
+            "not_required",
+            "pending",
+            "approved",
+            "rejected"
+          ],
+          "title": "Status",
+          "type": "string"
+        },
+        "approvedBy": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Approvedby"
+        },
+        "approvedAt": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Approvedat"
+        },
+        "note": {
+          "anyOf": [
+            {
+              "maxLength": 2000,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Note"
+        }
+      },
+      "title": "Approval",
+      "type": "object"
+    },
+    "AuthSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "default": "none",
+          "enum": [
+            "none",
+            "api_key",
+            "oauth2"
+          ],
+          "title": "Type",
+          "type": "string"
+        },
+        "apiKey": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ApiKeyAuth"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "oauth2": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OAuth2Auth"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "localScopes": {
+          "description": "Scopes granted to the local principal on stdio, where the launching user is trusted.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Localscopes",
+          "type": "array"
+        }
+      },
+      "title": "AuthSpec",
+      "type": "object"
+    },
+    "CodeHandler": {
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "code",
+          "default": "code",
+          "title": "Type",
+          "type": "string"
+        },
+        "language": {
+          "enum": [
+            "python",
+            "typescript"
+          ],
+          "title": "Language",
+          "type": "string"
+        },
+        "source": {
+          "maxLength": 200000,
+          "minLength": 1,
+          "title": "Source",
+          "type": "string"
+        },
+        "status": {
+          "default": "complete",
+          "description": "'scaffold' marks code that still needs a real implementation; generated servers then report the tool as not implemented instead of pretending to work.",
+          "enum": [
+            "complete",
+            "scaffold"
+          ],
+          "title": "Status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "language",
+        "source"
+      ],
+      "title": "CodeHandler",
+      "type": "object"
+    },
+    "DeploymentSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "target": {
+          "default": "docker",
+          "enum": [
+            "local",
+            "docker",
+            "docker-compose",
+            "kubernetes"
+          ],
+          "title": "Target",
+          "type": "string"
+        },
+        "imageRepository": {
+          "anyOf": [
+            {
+              "maxLength": 255,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Imagerepository"
+        },
+        "replicas": {
+          "default": 1,
+          "maximum": 100,
+          "minimum": 1,
+          "title": "Replicas",
+          "type": "integer"
+        },
+        "resources": {
+          "$ref": "#/$defs/ResourceRequirements"
+        },
+        "kubernetes": {
+          "$ref": "#/$defs/KubernetesSpec"
+        },
+        "environments": {
+          "additionalProperties": {
+            "$ref": "#/$defs/EnvironmentOverlay"
+          },
+          "title": "Environments",
+          "type": "object"
+        }
+      },
+      "title": "DeploymentSpec",
+      "type": "object"
+    },
+    "DevFixtures": {
+      "additionalProperties": false,
+      "description": "Local-development data so a generated project runs end-to-end with ``docker compose --profile dev``.\n\nFixtures are only wired into the development compose profile; they never reach production images.",
+      "properties": {
+        "sql": {
+          "description": "Integration id -> SQL seed script.",
+          "patternProperties": {
+            "^[a-z][a-z0-9_]{0,63}$": {
+              "type": "string"
+            }
+          },
+          "title": "Sql",
+          "type": "object"
+        },
+        "mongo": {
+          "description": "Integration id -> collection -> documents in Extended JSON ({\"$date\": \"2026-01-31T09:00:00Z\"}).",
+          "patternProperties": {
+            "^[a-z][a-z0-9_]{0,63}$": {
+              "additionalProperties": {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "type": "object"
+            }
+          },
+          "title": "Mongo",
+          "type": "object"
+        },
+        "mongoIndexes": {
+          "description": "Integration id -> collection -> indexes, created before the documents are inserted.",
+          "patternProperties": {
+            "^[a-z][a-z0-9_]{0,63}$": {
+              "additionalProperties": {
+                "items": {
+                  "$ref": "#/$defs/MongoIndex"
+                },
+                "type": "array"
+              },
+              "type": "object"
+            }
+          },
+          "title": "Mongoindexes",
+          "type": "object"
+        },
+        "redis": {
+          "description": "Integration id -> key (without the integration's key prefix) -> string, list or hash value.",
+          "patternProperties": {
+            "^[a-z][a-z0-9_]{0,63}$": {
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "items": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "integer"
+                        },
+                        {
+                          "type": "number"
+                        }
+                      ]
+                    },
+                    "type": "array"
+                  },
+                  {
+                    "additionalProperties": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "integer"
+                        },
+                        {
+                          "type": "number"
+                        }
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              },
+              "type": "object"
+            }
+          },
+          "title": "Redis",
+          "type": "object"
+        },
+        "files": {
+          "description": "Integration id -> relative path -> text content.",
+          "patternProperties": {
+            "^[a-z][a-z0-9_]{0,63}$": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            }
+          },
+          "title": "Files",
+          "type": "object"
+        }
+      },
+      "title": "DevFixtures",
+      "type": "object"
+    },
+    "EnvVar": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "pattern": "^[A-Z][A-Z0-9_]{0,99}$",
+          "title": "Name",
+          "type": "string"
+        },
+        "description": {
+          "default": "",
+          "maxLength": 1000,
+          "title": "Description",
+          "type": "string"
+        },
+        "required": {
+          "default": false,
+          "title": "Required",
+          "type": "boolean"
+        },
+        "secret": {
+          "default": false,
+          "title": "Secret",
+          "type": "boolean"
+        },
+        "default": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Default"
+        },
+        "example": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Example"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "EnvVar",
+      "type": "object"
+    },
+    "EnvironmentOverlay": {
+      "additionalProperties": false,
+      "properties": {
+        "env": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Env",
+          "type": "object"
+        },
+        "replicas": {
+          "anyOf": [
+            {
+              "maximum": 100,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Replicas"
+        },
+        "logLevel": {
+          "anyOf": [
+            {
+              "enum": [
+                "DEBUG",
+                "INFO",
+                "WARNING",
+                "ERROR"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Loglevel"
+        }
+      },
+      "title": "EnvironmentOverlay",
+      "type": "object"
+    },
+    "FilesystemHandler": {
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "filesystem",
+          "default": "filesystem",
+          "title": "Type",
+          "type": "string"
+        },
+        "integration": {
+          "pattern": "^[a-z][a-z0-9_]{0,63}$",
+          "title": "Integration",
+          "type": "string"
+        },
+        "operation": {
+          "default": "read_text",
+          "enum": [
+            "read_text",
+            "write_text",
+            "append_text",
+            "list_dir",
+            "stat",
+            "search",
+            "delete"
+          ],
+          "title": "Operation",
+          "type": "string"
+        },
+        "path": {
+          "default": "{path}",
+          "title": "Path",
+          "type": "string"
+        },
+        "content": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Content"
+        },
+        "query": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Query"
+        },
+        "maxResults": {
+          "default": 200,
+          "maximum": 5000,
+          "minimum": 1,
+          "title": "Maxresults",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "integration"
+      ],
+      "title": "FilesystemHandler",
+      "type": "object"
+    },
+    "FilesystemIntegration": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "pattern": "^[a-z][a-z0-9_]{0,63}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "name": {
+          "maxLength": 120,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "maxLength": 2000,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "type": {
+          "const": "filesystem",
+          "default": "filesystem",
+          "title": "Type",
+          "type": "string"
+        },
+        "root": {
+          "default": "./data",
+          "minLength": 1,
+          "title": "Root",
+          "type": "string"
+        },
+        "readOnly": {
+          "default": true,
+          "title": "Readonly",
+          "type": "boolean"
+        },
+        "maxFileBytes": {
+          "default": 1048576,
+          "maximum": 52428800,
+          "minimum": 1,
+          "title": "Maxfilebytes",
+          "type": "integer"
+        },
+        "allowedExtensions": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Allowedextensions",
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "name"
+      ],
+      "title": "FilesystemIntegration",
+      "type": "object"
+    },
+    "HttpHandler": {
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "http",
+          "default": "http",
+          "title": "Type",
+          "type": "string"
+        },
+        "integration": {
+          "pattern": "^[a-z][a-z0-9_]{0,63}$",
+          "title": "Integration",
+          "type": "string"
+        },
+        "method": {
+          "default": "GET",
+          "enum": [
+            "GET",
+            "POST",
+            "PUT",
+            "PATCH",
+            "DELETE"
+          ],
+          "title": "Method",
+          "type": "string"
+        },
+        "path": {
+          "default": "/",
+          "maxLength": 2048,
+          "title": "Path",
+          "type": "string"
+        },
+        "query": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Query",
+          "type": "object"
+        },
+        "headers": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Headers",
+          "type": "object"
+        },
+        "body": {
+          "default": null,
+          "title": "Body"
+        },
+        "bodyMode": {
+          "default": "json",
+          "enum": [
+            "json",
+            "form"
+          ],
+          "title": "Bodymode",
+          "type": "string"
+        },
+        "responsePath": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Responsepath"
+        },
+        "responseDefault": {
+          "default": null,
+          "description": "Returned when response_path is absent from a successful response, for APIs that omit empty lists; without it a missing path is an error.",
+          "title": "Responsedefault"
+        },
+        "errorMessages": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Errormessages",
+          "type": "object"
+        }
+      },
+      "required": [
+        "integration"
+      ],
+      "title": "HttpHandler",
+      "type": "object"
+    },
+    "HttpSettings": {
+      "additionalProperties": false,
+      "properties": {
+        "host": {
+          "default": "127.0.0.1",
+          "description": "Bind address for local runs; container images set MCP_HOST=0.0.0.0.",
+          "title": "Host",
+          "type": "string"
+        },
+        "port": {
+          "default": 8000,
+          "maximum": 65535,
+          "minimum": 1,
+          "title": "Port",
+          "type": "integer"
+        },
+        "path": {
+          "default": "/mcp",
+          "pattern": "^/[A-Za-z0-9/_-]*$",
+          "title": "Path",
+          "type": "string"
+        },
+        "stateless": {
+          "default": true,
+          "title": "Stateless",
+          "type": "boolean"
+        },
+        "jsonResponse": {
+          "default": false,
+          "title": "Jsonresponse",
+          "type": "boolean"
+        }
+      },
+      "title": "HttpSettings",
+      "type": "object"
+    },
+    "KubernetesSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "namespace": {
+          "default": "mcp-servers",
+          "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$",
+          "title": "Namespace",
+          "type": "string"
+        },
+        "serviceType": {
+          "default": "ClusterIP",
+          "enum": [
+            "ClusterIP",
+            "NodePort",
+            "LoadBalancer"
+          ],
+          "title": "Servicetype",
+          "type": "string"
+        },
+        "ingressHost": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ingresshost"
+        },
+        "ingressTlsSecret": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ingresstlssecret"
+        }
+      },
+      "title": "KubernetesSpec",
+      "type": "object"
+    },
+    "LlmHandler": {
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "llm",
+          "default": "llm",
+          "title": "Type",
+          "type": "string"
+        },
+        "integration": {
+          "pattern": "^[a-z][a-z0-9_]{0,63}$",
+          "title": "Integration",
+          "type": "string"
+        },
+        "system": {
+          "anyOf": [
+            {
+              "maxLength": 20000,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "System"
+        },
+        "prompt": {
+          "maxLength": 50000,
+          "minLength": 1,
+          "title": "Prompt",
+          "type": "string"
+        },
+        "maxTokens": {
+          "default": 1024,
+          "maximum": 64000,
+          "minimum": 1,
+          "title": "Maxtokens",
+          "type": "integer"
+        },
+        "temperature": {
+          "default": 0.2,
+          "maximum": 2,
+          "minimum": 0,
+          "title": "Temperature",
+          "type": "number"
+        },
+        "responseFormat": {
+          "default": "text",
+          "enum": [
+            "text",
+            "json"
+          ],
+          "title": "Responseformat",
+          "type": "string"
+        }
+      },
+      "required": [
+        "integration",
+        "prompt"
+      ],
+      "title": "LlmHandler",
+      "type": "object"
+    },
+    "LlmIntegration": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "pattern": "^[a-z][a-z0-9_]{0,63}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "name": {
+          "maxLength": 120,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "maxLength": 2000,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "type": {
+          "const": "llm",
+          "default": "llm",
+          "title": "Type",
+          "type": "string"
+        },
+        "provider": {
+          "enum": [
+            "openai",
+            "anthropic",
+            "gemini"
+          ],
+          "title": "Provider",
+          "type": "string"
+        },
+        "model": {
+          "maxLength": 120,
+          "minLength": 1,
+          "title": "Model",
+          "type": "string"
+        },
+        "baseUrl": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Baseurl"
+        },
+        "timeoutSeconds": {
+          "default": 60,
+          "exclusiveMinimum": 0,
+          "maximum": 600,
+          "title": "Timeoutseconds",
+          "type": "number"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "provider",
+        "model"
+      ],
+      "title": "LlmIntegration",
+      "type": "object"
+    },
+    "Metadata": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "description": "Slug used for package, image and service names.",
+          "pattern": "^[a-z][a-z0-9-]{0,61}[a-z0-9]$",
+          "title": "Name",
+          "type": "string"
+        },
+        "displayName": {
+          "maxLength": 120,
+          "minLength": 1,
+          "title": "Displayname",
+          "type": "string"
+        },
+        "description": {
+          "default": "",
+          "maxLength": 4000,
+          "title": "Description",
+          "type": "string"
+        },
+        "version": {
+          "default": "0.1.0",
+          "pattern": "^\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z.-]+)?$",
+          "title": "Version",
+          "type": "string"
+        },
+        "domain": {
+          "anyOf": [
+            {
+              "maxLength": 120,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Domain"
+        },
+        "tags": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Tags",
+          "type": "array"
+        }
+      },
+      "required": [
+        "name",
+        "displayName"
+      ],
+      "title": "Metadata",
+      "type": "object"
+    },
+    "MongoHandler": {
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "mongo",
+          "default": "mongo",
+          "title": "Type",
+          "type": "string"
+        },
+        "integration": {
+          "pattern": "^[a-z][a-z0-9_]{0,63}$",
+          "title": "Integration",
+          "type": "string"
+        },
+        "collection": {
+          "maxLength": 120,
+          "minLength": 1,
+          "title": "Collection",
+          "type": "string"
+        },
+        "operation": {
+          "default": "find",
+          "enum": [
+            "find",
+            "find_one",
+            "count",
+            "aggregate",
+            "insert_one",
+            "update_one",
+            "delete_one"
+          ],
+          "title": "Operation",
+          "type": "string"
+        },
+        "filter": {
+          "additionalProperties": true,
+          "title": "Filter",
+          "type": "object"
+        },
+        "projection": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "enum": [
+                  0,
+                  1
+                ],
+                "type": "integer"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Projection"
+        },
+        "sort": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "enum": [
+                  1,
+                  -1
+                ],
+                "type": "integer"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sort"
+        },
+        "limit": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": 50,
+          "title": "Limit"
+        },
+        "document": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Document"
+        },
+        "update": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Update"
+        },
+        "pipeline": {
+          "anyOf": [
+            {
+              "items": {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Pipeline"
+        },
+        "requireMatch": {
+          "default": false,
+          "description": "update_one/delete_one: fail with 'No matching record was found.' when the filter matches nothing.",
+          "title": "Requirematch",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "integration",
+        "collection"
+      ],
+      "title": "MongoHandler",
+      "type": "object"
+    },
+    "MongoIndex": {
+      "additionalProperties": false,
+      "properties": {
+        "keys": {
+          "additionalProperties": {
+            "enum": [
+              1,
+              -1,
+              "text"
+            ]
+          },
+          "description": "Field -> 1, -1 or \"text\".",
+          "minProperties": 1,
+          "title": "Keys",
+          "type": "object"
+        },
+        "unique": {
+          "default": false,
+          "title": "Unique",
+          "type": "boolean"
+        },
+        "weights": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "type": "integer"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Text index weights per field.",
+          "title": "Weights"
+        }
+      },
+      "required": [
+        "keys"
+      ],
+      "title": "MongoIndex",
+      "type": "object"
+    },
+    "MongoIntegration": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "pattern": "^[a-z][a-z0-9_]{0,63}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "name": {
+          "maxLength": 120,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "maxLength": 2000,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "type": {
+          "const": "mongodb",
+          "default": "mongodb",
+          "title": "Type",
+          "type": "string"
+        },
+        "database": {
+          "maxLength": 64,
+          "minLength": 1,
+          "title": "Database",
+          "type": "string"
+        },
+        "readOnly": {
+          "default": true,
+          "title": "Readonly",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "database"
+      ],
+      "title": "MongoIntegration",
+      "type": "object"
+    },
+    "OAuth2Auth": {
+      "additionalProperties": false,
+      "properties": {
+        "issuerUrl": {
+          "title": "Issuerurl",
+          "type": "string"
+        },
+        "jwksUrl": {
+          "title": "Jwksurl",
+          "type": "string"
+        },
+        "audience": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Audience"
+        },
+        "algorithms": {
+          "items": {
+            "enum": [
+              "RS256",
+              "RS384",
+              "RS512",
+              "ES256",
+              "ES384",
+              "PS256"
+            ],
+            "type": "string"
+          },
+          "title": "Algorithms",
+          "type": "array"
+        },
+        "requiredScopes": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Requiredscopes",
+          "type": "array"
+        },
+        "resourceServerUrl": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Resourceserverurl"
+        }
+      },
+      "required": [
+        "issuerUrl",
+        "jwksUrl"
+      ],
+      "title": "OAuth2Auth",
+      "type": "object"
+    },
+    "ObservabilitySpec": {
+      "additionalProperties": false,
+      "properties": {
+        "metrics": {
+          "default": true,
+          "title": "Metrics",
+          "type": "boolean"
+        },
+        "logLevel": {
+          "default": "INFO",
+          "enum": [
+            "DEBUG",
+            "INFO",
+            "WARNING",
+            "ERROR"
+          ],
+          "title": "Loglevel",
+          "type": "string"
+        },
+        "logFormat": {
+          "default": "json",
+          "enum": [
+            "json",
+            "text"
+          ],
+          "title": "Logformat",
+          "type": "string"
+        },
+        "telemetry": {
+          "$ref": "#/$defs/TelemetrySpec"
+        }
+      },
+      "title": "ObservabilitySpec",
+      "type": "object"
+    },
+    "OpenApiSource": {
+      "additionalProperties": false,
+      "properties": {
+        "title": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Title"
+        },
+        "version": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Version"
+        },
+        "sourceUrl": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sourceurl"
+        }
+      },
+      "title": "OpenApiSource",
+      "type": "object"
+    },
+    "PromptArgument": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "pattern": "^[a-z][a-z0-9_]{0,63}$",
+          "title": "Name",
+          "type": "string"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "maxLength": 1000,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "required": {
+          "default": false,
+          "title": "Required",
+          "type": "boolean"
+        },
+        "default": {
+          "anyOf": [
+            {
+              "maxLength": 1000,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Used when an optional argument is missing or blank.",
+          "title": "Default"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "PromptArgument",
+      "type": "object"
+    },
+    "PromptMessage": {
+      "additionalProperties": false,
+      "properties": {
+        "role": {
+          "default": "user",
+          "enum": [
+            "user",
+            "assistant"
+          ],
+          "title": "Role",
+          "type": "string"
+        },
+        "content": {
+          "maxLength": 50000,
+          "minLength": 1,
+          "title": "Content",
+          "type": "string"
+        }
+      },
+      "required": [
+        "content"
+      ],
+      "title": "PromptMessage",
+      "type": "object"
+    },
+    "PromptSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "pattern": "^[a-z][a-z0-9_]{0,63}$",
+          "title": "Name",
+          "type": "string"
+        },
+        "title": {
+          "anyOf": [
+            {
+              "maxLength": 120,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Title"
+        },
+        "description": {
+          "default": "",
+          "maxLength": 4000,
+          "title": "Description",
+          "type": "string"
+        },
+        "enabled": {
+          "default": true,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "arguments": {
+          "items": {
+            "$ref": "#/$defs/PromptArgument"
+          },
+          "title": "Arguments",
+          "type": "array"
+        },
+        "messages": {
+          "items": {
+            "$ref": "#/$defs/PromptMessage"
+          },
+          "minItems": 1,
+          "title": "Messages",
+          "type": "array"
+        }
+      },
+      "required": [
+        "name",
+        "messages"
+      ],
+      "title": "PromptSpec",
+      "type": "object"
+    },
+    "RateLimit": {
+      "additionalProperties": false,
+      "properties": {
+        "requestsPerMinute": {
+          "default": 120,
+          "maximum": 100000,
+          "minimum": 1,
+          "title": "Requestsperminute",
+          "type": "integer"
+        },
+        "burst": {
+          "default": 30,
+          "maximum": 10000,
+          "minimum": 1,
+          "title": "Burst",
+          "type": "integer"
+        }
+      },
+      "title": "RateLimit",
+      "type": "object"
+    },
+    "RedisHandler": {
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "redis",
+          "default": "redis",
+          "title": "Type",
+          "type": "string"
+        },
+        "integration": {
+          "pattern": "^[a-z][a-z0-9_]{0,63}$",
+          "title": "Integration",
+          "type": "string"
+        },
+        "command": {
+          "default": "get",
+          "enum": [
+            "get",
+            "set",
+            "delete",
+            "exists",
+            "incr",
+            "expire",
+            "ttl",
+            "hget",
+            "hset",
+            "hgetall",
+            "hdel",
+            "lpush",
+            "lrange",
+            "sadd",
+            "smembers",
+            "scan"
+          ],
+          "title": "Command",
+          "type": "string"
+        },
+        "key": {
+          "default": "{key}",
+          "maxLength": 500,
+          "title": "Key",
+          "type": "string"
+        },
+        "field": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Field"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Value"
+        },
+        "ttlSeconds": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Ttlseconds"
+        },
+        "start": {
+          "default": 0,
+          "title": "Start",
+          "type": "integer"
+        },
+        "stop": {
+          "default": -1,
+          "title": "Stop",
+          "type": "integer"
+        },
+        "count": {
+          "default": 100,
+          "maximum": 10000,
+          "minimum": 1,
+          "title": "Count",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "integration"
+      ],
+      "title": "RedisHandler",
+      "type": "object"
+    },
+    "RedisIntegration": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "pattern": "^[a-z][a-z0-9_]{0,63}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "name": {
+          "maxLength": 120,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "maxLength": 2000,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "type": {
+          "const": "redis",
+          "default": "redis",
+          "title": "Type",
+          "type": "string"
+        },
+        "keyPrefix": {
+          "default": "",
+          "maxLength": 100,
+          "title": "Keyprefix",
+          "type": "string"
+        },
+        "readOnly": {
+          "default": true,
+          "title": "Readonly",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "name"
+      ],
+      "title": "RedisIntegration",
+      "type": "object"
+    },
+    "ResourceRequirements": {
+      "additionalProperties": false,
+      "properties": {
+        "cpuRequest": {
+          "default": "100m",
+          "title": "Cpurequest",
+          "type": "string"
+        },
+        "memoryRequest": {
+          "default": "128Mi",
+          "title": "Memoryrequest",
+          "type": "string"
+        },
+        "cpuLimit": {
+          "default": "500m",
+          "title": "Cpulimit",
+          "type": "string"
+        },
+        "memoryLimit": {
+          "default": "512Mi",
+          "title": "Memorylimit",
+          "type": "string"
+        }
+      },
+      "title": "ResourceRequirements",
+      "type": "object"
+    },
+    "ResourceSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "uri": {
+          "maxLength": 500,
+          "minLength": 3,
+          "pattern": "^[a-z][a-z0-9+.-]*://\\S+$",
+          "title": "Uri",
+          "type": "string"
+        },
+        "name": {
+          "pattern": "^[a-z][a-z0-9_]{0,63}$",
+          "title": "Name",
+          "type": "string"
+        },
+        "title": {
+          "anyOf": [
+            {
+              "maxLength": 120,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Title"
+        },
+        "description": {
+          "default": "",
+          "maxLength": 4000,
+          "title": "Description",
+          "type": "string"
+        },
+        "mimeType": {
+          "default": "application/json",
+          "maxLength": 100,
+          "title": "Mimetype",
+          "type": "string"
+        },
+        "enabled": {
+          "default": true,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "parameterTypes": {
+          "additionalProperties": {
+            "enum": [
+              "string",
+              "integer",
+              "number",
+              "boolean"
+            ],
+            "type": "string"
+          },
+          "description": "Types of URI template variables; variables default to string.",
+          "title": "Parametertypes",
+          "type": "object"
+        },
+        "handler": {
+          "discriminator": {
+            "mapping": {
+              "code": "#/$defs/CodeHandler",
+              "filesystem": "#/$defs/FilesystemHandler",
+              "http": "#/$defs/HttpHandler",
+              "llm": "#/$defs/LlmHandler",
+              "mongo": "#/$defs/MongoHandler",
+              "redis": "#/$defs/RedisHandler",
+              "sql": "#/$defs/SqlHandler",
+              "static": "#/$defs/StaticHandler"
+            },
+            "propertyName": "type"
+          },
+          "oneOf": [
+            {
+              "$ref": "#/$defs/HttpHandler"
+            },
+            {
+              "$ref": "#/$defs/SqlHandler"
+            },
+            {
+              "$ref": "#/$defs/MongoHandler"
+            },
+            {
+              "$ref": "#/$defs/RedisHandler"
+            },
+            {
+              "$ref": "#/$defs/FilesystemHandler"
+            },
+            {
+              "$ref": "#/$defs/LlmHandler"
+            },
+            {
+              "$ref": "#/$defs/StaticHandler"
+            },
+            {
+              "$ref": "#/$defs/CodeHandler"
+            }
+          ],
+          "title": "Handler"
+        },
+        "access": {
+          "$ref": "#/$defs/AccessPolicy"
+        }
+      },
+      "required": [
+        "uri",
+        "name",
+        "handler"
+      ],
+      "title": "ResourceSpec",
+      "type": "object"
+    },
+    "RestAuth": {
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "default": "none",
+          "enum": [
+            "none",
+            "bearer",
+            "api_key_header",
+            "api_key_query",
+            "basic",
+            "oauth2_client_credentials"
+          ],
+          "title": "Type",
+          "type": "string"
+        },
+        "headerName": {
+          "anyOf": [
+            {
+              "maxLength": 100,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Headername"
+        },
+        "queryParam": {
+          "anyOf": [
+            {
+              "maxLength": 100,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Queryparam"
+        },
+        "scheme": {
+          "anyOf": [
+            {
+              "maxLength": 40,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Authorization scheme for bearer auth.",
+          "title": "Scheme"
+        },
+        "tokenUrl": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tokenurl"
+        },
+        "scopes": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Scopes",
+          "type": "array"
+        },
+        "optional": {
+          "default": false,
+          "description": "Send credentials only when they are configured, so public endpoints also work without them.",
+          "title": "Optional",
+          "type": "boolean"
+        }
+      },
+      "title": "RestAuth",
+      "type": "object"
+    },
+    "RestIntegration": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "pattern": "^[a-z][a-z0-9_]{0,63}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "name": {
+          "maxLength": 120,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "maxLength": 2000,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "type": {
+          "const": "rest",
+          "default": "rest",
+          "title": "Type",
+          "type": "string"
+        },
+        "preset": {
+          "default": "generic",
+          "enum": [
+            "generic",
+            "openapi",
+            "github",
+            "gitlab",
+            "jira",
+            "slack",
+            "internal"
+          ],
+          "title": "Preset",
+          "type": "string"
+        },
+        "baseUrl": {
+          "maxLength": 2048,
+          "minLength": 1,
+          "title": "Baseurl",
+          "type": "string"
+        },
+        "auth": {
+          "$ref": "#/$defs/RestAuth"
+        },
+        "headers": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Headers",
+          "type": "object"
+        },
+        "timeoutSeconds": {
+          "default": 15,
+          "exclusiveMinimum": 0,
+          "maximum": 300,
+          "title": "Timeoutseconds",
+          "type": "number"
+        },
+        "maxRetries": {
+          "default": 2,
+          "maximum": 10,
+          "minimum": 0,
+          "title": "Maxretries",
+          "type": "integer"
+        },
+        "maxResponseBytes": {
+          "default": 5242880,
+          "maximum": 104857600,
+          "minimum": 1024,
+          "title": "Maxresponsebytes",
+          "type": "integer"
+        },
+        "allowedHosts": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Allowedhosts",
+          "type": "array"
+        },
+        "allowPrivateNetwork": {
+          "default": false,
+          "title": "Allowprivatenetwork",
+          "type": "boolean"
+        },
+        "verifyTls": {
+          "default": true,
+          "title": "Verifytls",
+          "type": "boolean"
+        },
+        "openapi": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OpenApiSource"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "baseUrl"
+      ],
+      "title": "RestIntegration",
+      "type": "object"
+    },
+    "RuntimeSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "language": {
+          "default": "python",
+          "enum": [
+            "python",
+            "typescript"
+          ],
+          "title": "Language",
+          "type": "string"
+        },
+        "transports": {
+          "items": {
+            "enum": [
+              "stdio",
+              "streamable-http",
+              "sse"
+            ],
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Transports",
+          "type": "array"
+        },
+        "http": {
+          "$ref": "#/$defs/HttpSettings"
+        }
+      },
+      "title": "RuntimeSpec",
+      "type": "object"
+    },
+    "SchemaNode": {
+      "additionalProperties": false,
+      "description": "A deliberately small JSON Schema (2020-12) subset.\n\nEvery keyword accepted here is supported by every code generation target, so a valid\nmanifest can never produce a server that silently ignores part of its contract.\n``date`` and ``date-time`` are expressed as ``type: string`` with a ``format``.",
+      "properties": {
+        "type": {
+          "enum": [
+            "string",
+            "integer",
+            "number",
+            "boolean",
+            "array",
+            "object"
+          ],
+          "title": "Type",
+          "type": "string"
+        },
+        "title": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Title"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "maxLength": 2000,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "format": {
+          "anyOf": [
+            {
+              "enum": [
+                "date",
+                "date-time",
+                "time",
+                "email",
+                "uri",
+                "uuid"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Format"
+        },
+        "enum": {
+          "anyOf": [
+            {
+              "items": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "integer"
+                  },
+                  {
+                    "type": "number"
+                  }
+                ]
+              },
+              "minItems": 1,
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Enum"
+        },
+        "default": {
+          "default": null,
+          "title": "Default"
+        },
+        "examples": {
+          "anyOf": [
+            {
+              "items": {},
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Examples"
+        },
+        "minLength": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Minlength"
+        },
+        "maxLength": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Maxlength"
+        },
+        "pattern": {
+          "anyOf": [
+            {
+              "maxLength": 500,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Pattern"
+        },
+        "minimum": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Minimum"
+        },
+        "maximum": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Maximum"
+        },
+        "exclusiveMinimum": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Exclusiveminimum"
+        },
+        "exclusiveMaximum": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Exclusivemaximum"
+        },
+        "multipleOf": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Multipleof"
+        },
+        "items": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SchemaNode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "minItems": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Minitems"
+        },
+        "maxItems": {
+          "anyOf": [
+            {
+              "minimum": 0,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Maxitems"
+        },
+        "uniqueItems": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Uniqueitems"
+        },
+        "properties": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "$ref": "#/$defs/SchemaNode"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Properties"
+        },
+        "required": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Required"
+        },
+        "additionalProperties": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Additionalproperties"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "SchemaNode",
+      "type": "object"
+    },
+    "SecuritySpec": {
+      "additionalProperties": false,
+      "properties": {
+        "allowedHosts": {
+          "description": "Extra egress allowlist for integrations.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Allowedhosts",
+          "type": "array"
+        },
+        "allowPrivateNetworks": {
+          "default": false,
+          "title": "Allowprivatenetworks",
+          "type": "boolean"
+        },
+        "maxRequestBytes": {
+          "default": 1048576,
+          "maximum": 67108864,
+          "minimum": 1024,
+          "title": "Maxrequestbytes",
+          "type": "integer"
+        },
+        "rateLimit": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RateLimit"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "trustedHosts": {
+          "description": "Host header allowlist (DNS rebinding protection) for HTTP transports.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Trustedhosts",
+          "type": "array"
+        },
+        "corsOrigins": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Corsorigins",
+          "type": "array"
+        }
+      },
+      "title": "SecuritySpec",
+      "type": "object"
+    },
+    "SqlHandler": {
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "sql",
+          "default": "sql",
+          "title": "Type",
+          "type": "string"
+        },
+        "integration": {
+          "pattern": "^[a-z][a-z0-9_]{0,63}$",
+          "title": "Integration",
+          "type": "string"
+        },
+        "statement": {
+          "maxLength": 20000,
+          "minLength": 1,
+          "title": "Statement",
+          "type": "string"
+        },
+        "mode": {
+          "default": "many",
+          "enum": [
+            "many",
+            "one",
+            "scalar",
+            "execute"
+          ],
+          "title": "Mode",
+          "type": "string"
+        },
+        "maxRows": {
+          "default": 200,
+          "maximum": 10000,
+          "minimum": 1,
+          "title": "Maxrows",
+          "type": "integer"
+        },
+        "requireMatch": {
+          "default": false,
+          "description": "execute mode: fail with 'No matching record was found.' when the statement matches no rows.",
+          "title": "Requirematch",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "integration",
+        "statement"
+      ],
+      "title": "SqlHandler",
+      "type": "object"
+    },
+    "SqlIntegration": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "pattern": "^[a-z][a-z0-9_]{0,63}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "name": {
+          "maxLength": 120,
+          "minLength": 1,
+          "title": "Name",
+          "type": "string"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "maxLength": 2000,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "type": {
+          "enum": [
+            "postgres",
+            "mysql"
+          ],
+          "title": "Type",
+          "type": "string"
+        },
+        "readOnly": {
+          "default": true,
+          "title": "Readonly",
+          "type": "boolean"
+        },
+        "poolMin": {
+          "default": 1,
+          "maximum": 50,
+          "minimum": 0,
+          "title": "Poolmin",
+          "type": "integer"
+        },
+        "poolMax": {
+          "default": 5,
+          "maximum": 100,
+          "minimum": 1,
+          "title": "Poolmax",
+          "type": "integer"
+        },
+        "statementTimeoutMs": {
+          "default": 15000,
+          "maximum": 600000,
+          "minimum": 100,
+          "title": "Statementtimeoutms",
+          "type": "integer"
+        },
+        "defaultSchema": {
+          "anyOf": [
+            {
+              "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,62}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Defaultschema"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "type"
+      ],
+      "title": "SqlIntegration",
+      "type": "object"
+    },
+    "StaticHandler": {
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "const": "static",
+          "default": "static",
+          "title": "Type",
+          "type": "string"
+        },
+        "value": {
+          "default": null,
+          "title": "Value"
+        }
+      },
+      "title": "StaticHandler",
+      "type": "object"
+    },
+    "TelemetrySpec": {
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "default": true,
+          "description": "Include the optional MCPForge execution reporter. It stays dormant unless MCPFORGE_TELEMETRY_URL and MCPFORGE_API_KEY are set, and only reports call metadata (never arguments or results).",
+          "title": "Enabled",
+          "type": "boolean"
+        }
+      },
+      "title": "TelemetrySpec",
+      "type": "object"
+    },
+    "ToolAnnotationsSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "readOnlyHint": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Readonlyhint"
+        },
+        "destructiveHint": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Destructivehint"
+        },
+        "idempotentHint": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Idempotenthint"
+        },
+        "openWorldHint": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Openworldhint"
+        }
+      },
+      "title": "ToolAnnotationsSpec",
+      "type": "object"
+    },
+    "ToolExample": {
+      "additionalProperties": false,
+      "properties": {
+        "description": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "input": {
+          "additionalProperties": true,
+          "title": "Input",
+          "type": "object"
+        }
+      },
+      "title": "ToolExample",
+      "type": "object"
+    },
+    "ToolSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "pattern": "^[a-z][a-z0-9_]{0,63}$",
+          "title": "Name",
+          "type": "string"
+        },
+        "title": {
+          "anyOf": [
+            {
+              "maxLength": 120,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Title"
+        },
+        "description": {
+          "maxLength": 4000,
+          "minLength": 1,
+          "title": "Description",
+          "type": "string"
+        },
+        "enabled": {
+          "default": true,
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "operation": {
+          "default": "read",
+          "enum": [
+            "read",
+            "write",
+            "destructive"
+          ],
+          "title": "Operation",
+          "type": "string"
+        },
+        "approval": {
+          "$ref": "#/$defs/Approval"
+        },
+        "input": {
+          "$ref": "#/$defs/SchemaNode"
+        },
+        "output": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SchemaNode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "handler": {
+          "discriminator": {
+            "mapping": {
+              "code": "#/$defs/CodeHandler",
+              "filesystem": "#/$defs/FilesystemHandler",
+              "http": "#/$defs/HttpHandler",
+              "llm": "#/$defs/LlmHandler",
+              "mongo": "#/$defs/MongoHandler",
+              "redis": "#/$defs/RedisHandler",
+              "sql": "#/$defs/SqlHandler",
+              "static": "#/$defs/StaticHandler"
+            },
+            "propertyName": "type"
+          },
+          "oneOf": [
+            {
+              "$ref": "#/$defs/HttpHandler"
+            },
+            {
+              "$ref": "#/$defs/SqlHandler"
+            },
+            {
+              "$ref": "#/$defs/MongoHandler"
+            },
+            {
+              "$ref": "#/$defs/RedisHandler"
+            },
+            {
+              "$ref": "#/$defs/FilesystemHandler"
+            },
+            {
+              "$ref": "#/$defs/LlmHandler"
+            },
+            {
+              "$ref": "#/$defs/StaticHandler"
+            },
+            {
+              "$ref": "#/$defs/CodeHandler"
+            }
+          ],
+          "title": "Handler"
+        },
+        "timeoutSeconds": {
+          "default": 30,
+          "exclusiveMinimum": 0,
+          "maximum": 600,
+          "title": "Timeoutseconds",
+          "type": "number"
+        },
+        "access": {
+          "$ref": "#/$defs/AccessPolicy"
+        },
+        "annotations": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ToolAnnotationsSpec"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "dependsOn": {
+          "items": {
+            "pattern": "^[a-z][a-z0-9_]{0,63}$",
+            "type": "string"
+          },
+          "title": "Dependson",
+          "type": "array"
+        },
+        "tags": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Tags",
+          "type": "array"
+        },
+        "examples": {
+          "items": {
+            "$ref": "#/$defs/ToolExample"
+          },
+          "title": "Examples",
+          "type": "array"
+        },
+        "tests": {
+          "items": {
+            "$ref": "#/$defs/ToolTestCase"
+          },
+          "title": "Tests",
+          "type": "array"
+        },
+        "version": {
+          "default": "1.0.0",
+          "pattern": "^\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z.-]+)?$",
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "description",
+        "handler"
+      ],
+      "title": "ToolSpec",
+      "type": "object"
+    },
+    "ToolTestCase": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "pattern": "^[a-z][a-z0-9_]{0,63}$",
+          "title": "Name",
+          "type": "string"
+        },
+        "input": {
+          "additionalProperties": true,
+          "title": "Input",
+          "type": "object"
+        },
+        "mock": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Handler-specific canned response: http {status, body, headers}; sql {rows, rowcount}; mongo {documents, result}; redis {value}; llm {text}; filesystem {files: {path: content}} seeds the store.",
+          "title": "Mock"
+        },
+        "expectError": {
+          "default": false,
+          "title": "Expecterror",
+          "type": "boolean"
+        },
+        "expect": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Subset that the structured result must contain.",
+          "title": "Expect"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "ToolTestCase",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "apiVersion": {
+      "const": "mcpforge.dev/v1",
+      "default": "mcpforge.dev/v1",
+      "title": "Apiversion",
+      "type": "string"
+    },
+    "kind": {
+      "const": "MCPServer",
+      "default": "MCPServer",
+      "title": "Kind",
+      "type": "string"
+    },
+    "metadata": {
+      "$ref": "#/$defs/Metadata"
+    },
+    "runtime": {
+      "$ref": "#/$defs/RuntimeSpec"
+    },
+    "auth": {
+      "$ref": "#/$defs/AuthSpec"
+    },
+    "integrations": {
+      "items": {
+        "discriminator": {
+          "mapping": {
+            "filesystem": "#/$defs/FilesystemIntegration",
+            "llm": "#/$defs/LlmIntegration",
+            "mongodb": "#/$defs/MongoIntegration",
+            "mysql": "#/$defs/SqlIntegration",
+            "postgres": "#/$defs/SqlIntegration",
+            "redis": "#/$defs/RedisIntegration",
+            "rest": "#/$defs/RestIntegration"
+          },
+          "propertyName": "type"
+        },
+        "oneOf": [
+          {
+            "$ref": "#/$defs/RestIntegration"
+          },
+          {
+            "$ref": "#/$defs/SqlIntegration"
+          },
+          {
+            "$ref": "#/$defs/MongoIntegration"
+          },
+          {
+            "$ref": "#/$defs/RedisIntegration"
+          },
+          {
+            "$ref": "#/$defs/FilesystemIntegration"
+          },
+          {
+            "$ref": "#/$defs/LlmIntegration"
+          }
+        ]
+      },
+      "title": "Integrations",
+      "type": "array"
+    },
+    "tools": {
+      "items": {
+        "$ref": "#/$defs/ToolSpec"
+      },
+      "title": "Tools",
+      "type": "array"
+    },
+    "resources": {
+      "items": {
+        "$ref": "#/$defs/ResourceSpec"
+      },
+      "title": "Resources",
+      "type": "array"
+    },
+    "prompts": {
+      "items": {
+        "$ref": "#/$defs/PromptSpec"
+      },
+      "title": "Prompts",
+      "type": "array"
+    },
+    "env": {
+      "items": {
+        "$ref": "#/$defs/EnvVar"
+      },
+      "title": "Env",
+      "type": "array"
+    },
+    "security": {
+      "$ref": "#/$defs/SecuritySpec"
+    },
+    "observability": {
+      "$ref": "#/$defs/ObservabilitySpec"
+    },
+    "deployment": {
+      "$ref": "#/$defs/DeploymentSpec"
+    },
+    "devFixtures": {
+      "$ref": "#/$defs/DevFixtures"
+    }
+  },
+  "required": [
+    "metadata"
+  ],
+  "type": "object"
+}
