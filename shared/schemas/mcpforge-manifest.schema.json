@@ -622,7 +622,8 @@
       "additionalProperties": false,
       "properties": {
         "host": {
-          "default": "0.0.0.0",
+          "default": "127.0.0.1",
+          "description": "Bind address for local runs; container images set MCP_HOST=0.0.0.0.",
           "title": "Host",
           "type": "string"
         },
@@ -1595,6 +1596,20 @@
           "title": "Enabled",
           "type": "boolean"
         },
+        "parameterTypes": {
+          "additionalProperties": {
+            "enum": [
+              "string",
+              "integer",
+              "number",
+              "boolean"
+            ],
+            "type": "string"
+          },
+          "description": "Types of URI template variables; variables default to string.",
+          "title": "Parametertypes",
+          "type": "object"
+        },
         "handler": {
           "discriminator": {
             "mapping": {
@@ -2385,7 +2400,8 @@
       "additionalProperties": false,
       "properties": {
         "enabled": {
-          "default": false,
+          "default": true,
+          "description": "Include the optional MCPForge execution reporter. It stays dormant unless MCPFORGE_TELEMETRY_URL and MCPFORGE_API_KEY are set, and only reports call metadata (never arguments or results).",
           "title": "Enabled",
           "type": "boolean"
         }
@@ -2662,7 +2678,7 @@
             }
           ],
           "default": null,
-          "description": "Handler-specific canned response: http {status, body, headers}; sql {rows, rowcount}; mongo {documents, result}; redis {value}; llm {text}.",
+          "description": "Handler-specific canned response: http {status, body, headers}; sql {rows, rowcount}; mongo {documents, result}; redis {value}; llm {text}; filesystem {files: {path: content}} seeds the store.",
           "title": "Mock"
         },
         "expectError": {
