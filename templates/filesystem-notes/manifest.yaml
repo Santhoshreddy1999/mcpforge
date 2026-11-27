@@ -1,0 +1,586 @@
+# Team handbook in a folder of Markdown files: runbooks, postmortems, decision records and a
+# daily on-call log.
+#
+# The server reads and writes one folder, set with HANDBOOK_ROOT. Every path is resolved inside
+# that folder: absolute paths, ".." and hidden files such as .env or .git are refused, and only
+# .md, .markdown and .txt files can be read or written. Read tools are active immediately;
+# the write tools start with `approval.status: pending` and are not registered until a reviewer
+# approves them in MCPForge (or you change it here).
+#
+# devFixtures.files holds a sample handbook. Generated projects get it in fixtures/handbook, and
+# .env.example points HANDBOOK_ROOT there, so the server works right away.
+apiVersion: mcpforge.dev/v1
+kind: MCPServer
+metadata:
+  name: team-handbook
+  displayName: Team handbook (Markdown files)
+  description: >-
+    The on-call handbook of Beacon, an uptime monitoring service, kept as Markdown files in a
+    folder: browse, read and search runbooks, postmortems, decision records and daily on-call
+    logs, and, once approved, create and update notes and log on-call events.
+  version: 0.1.0
+  domain: Engineering operations
+  tags: [filesystem, markdown, runbooks, on-call]
+
+runtime:
+  language: python
+  transports: [stdio, streamable-http]
+
+auth:
+  type: api_key
+
+integrations:
+  - id: handbook
+    type: filesystem
+    name: Handbook folder
+    description: >-
+      Folder of Markdown notes. Point HANDBOOK_ROOT at your own folder, such as a docs directory,
+      an Obsidian vault or a git checkout.
+    root: ./handbook
+    readOnly: false
+    maxFileBytes: 262144
+    allowedExtensions: [.md, .markdown, .txt]
+
+tools:
+  # -- reading -------------------------------------------------------------------------------------
+  - name: list_notes
+    title: List notes
+    description: >-
+      List the files and folders in the handbook, or in one of its folders, with size and last
+      change. The handbook has the folders runbooks, postmortems, decisions, oncall (one log per
+      day, named YYYY-MM-DD.md) and notes.
+    operation: read
+    input:
+      type: object
+      properties:
+        folder: &folder
+          type: string
+          maxLength: 300
+          pattern: '^[^/\\.\x00-\x1f][^/\\\x00-\x1f]*(/[^/\\.\x00-\x1f][^/\\\x00-\x1f]*)*$'
+          description: Folder to list, for example "runbooks". Lists the handbook root when omitted.
+    output:
+      type: array
+      items: &entry
+        type: object
+        properties:
+          path: { type: string, description: Path relative to the handbook root. }
+          type: { type: string, enum: [file, directory] }
+          size: { type: integer, description: Size in bytes. }
+          modified: { type: string, description: 'Last change (UTC, ISO 8601).' }
+        required: [path, type]
+    handler:
+      type: filesystem
+      integration: handbook
+      operation: list_dir
+      path: '{folder}'
+      maxResults: 500
+    tests:
+      - name: lists_the_handbook_root
+        input: {}
+        expect:
+          result:
+            - { path: README.md, type: file }
+            - { path: decisions, type: directory }
+            - { path: notes, type: directory }
+            - { path: oncall, type: directory }
+            - { path: postmortems, type: directory }
+            - { path: runbooks, type: directory }
+      - name: lists_one_folder
+        input: { folder: runbooks }
+        expect:
+          result:
+            - { path: runbooks/api-latency.md, type: file }
+            - { path: runbooks/certificate-renewal.md, type: file }
+            - { path: runbooks/database-failover.md, type: file }
+      - name: unknown_folder
+        input: { folder: archive }
+        expectError: true
+      - name: rejects_hidden_folders
+        input: { folder: .git }
+        expectError: true
+      - name: rejects_parent_references
+        input: { folder: runbooks/../.. }
+        expectError: true
+
+  - name: read_note
+    title: Read note
+    description: >-
+      Read the full text of one note, for example "runbooks/api-latency.md" or the on-call log
+      "oncall/2026-11-25.md". Use list_notes or search_notes to find paths.
+    operation: read
+    input:
+      type: object
+      properties:
+        path: &note_path
+          type: string
+          minLength: 1
+          maxLength: 300
+          pattern: '^[^/\\.\x00-\x1f][^/\\\x00-\x1f]*(/[^/\\.\x00-\x1f][^/\\\x00-\x1f]*)*$'
+          description: Path of the note relative to the handbook root, for example "runbooks/api-latency.md".
+      required: [path]
+    output:
+      type: object
+      properties:
+        path: { type: string }
+        content: { type: string, description: The note's Markdown text. }
+      required: [path, content]
+    handler:
+      type: filesystem
+      integration: handbook
+      operation: read_text
+      path: '{path}'
+    tests:
+      - name: reads_a_runbook
+        input: { path: runbooks/api-latency.md }
+        expect: { path: runbooks/api-latency.md }
+      - name: missing_note
+        input: { path: runbooks/unknown-alert.md }
+        expectError: true
+      - name: refuses_other_file_types
+        input: { path: deploy/secrets.env }
+        expectError: true
+      - name: refuses_hidden_files
+        input: { path: .env }
+        expectError: true
+      - name: refuses_paths_outside_the_handbook
+        input: { path: runbooks/../../etc/passwd }
+        expectError: true
+      - name: refuses_absolute_paths
+        input: { path: /etc/passwd }
+        expectError: true
+
+  - name: search_notes
+    title: Search notes
+    description: >-
+      Find notes whose file name or text contains the query (case-insensitive), or whose file name
+      matches a wildcard pattern such as "*.md" or "2026-11-*". Text matches include the first
+      matching line. Search everything or one folder.
+    operation: read
+    input:
+      type: object
+      properties:
+        query: { type: string, minLength: 2, maxLength: 200, description: 'Text or file name to look for, for example "replica lag" or "*failover*".' }
+        folder: *folder
+      required: [query]
+    output:
+      type: array
+      items:
+        type: object
+        properties:
+          path: { type: string }
+          type: { type: string }
+          size: { type: integer }
+          modified: { type: string }
+          line: { type: integer, description: Line number of the first match in the text. }
+          excerpt: { type: string, description: The first matching line. }
+        required: [path]
+    handler:
+      type: filesystem
+      integration: handbook
+      operation: search
+      path: '{folder}'
+      query: '{query}'
+      maxResults: 50
+    tests:
+      - name: finds_text_inside_notes
+        input: { query: replica lag }
+        expect:
+          result:
+            - { path: oncall/2026-11-25.md, line: 1 }
+            - { path: runbooks/api-latency.md }
+            - { path: runbooks/database-failover.md }
+      - name: matches_file_names_with_wildcards
+        input: { query: '*.md', folder: postmortems }
+        expect: { result: [{ path: postmortems/2026-10-14-status-page-outage.md }] }
+      - name: needs_at_least_two_characters
+        input: { query: a }
+        expectError: true
+
+  # -- writing (approval required) -----------------------------------------------------------------
+  - name: create_note
+    title: Create note
+    description: >-
+      Create a new note with front matter (title, creation date, author and tags) in one of the
+      handbook folders. Fails if a note with that name already exists; use update_note to change
+      existing notes. Follow the conventions in the handbook://guide resource.
+    operation: write
+    access: { scopes: ['handbook:write'] }
+    approval: { status: pending }
+    input:
+      type: object
+      properties:
+        folder: { type: string, enum: [runbooks, postmortems, decisions, notes], default: notes, description: Folder for the note. }
+        name: { type: string, pattern: '^[a-z0-9][a-z0-9-]{1,79}$', description: 'File name without ".md", in kebab-case, for example "queue-backlog". Postmortems start with the date, for example "2026-11-27-queue-outage".' }
+        title: { type: string, minLength: 3, maxLength: 120, pattern: '^[^"\r\n]+$', description: Title of the note. }
+        body: { type: string, minLength: 1, maxLength: 100000, description: 'The note in Markdown, without the title heading.' }
+        tags: { type: string, maxLength: 200, pattern: '^[a-z0-9-]+(, ?[a-z0-9-]+)*$', description: 'Comma-separated tags, for example "postgres, latency".' }
+      required: [name, title, body]
+    output: *entry
+    handler:
+      type: filesystem
+      integration: handbook
+      operation: write_text
+      writeMode: create
+      path: '{folder}/{name}.md'
+      content: |
+        ---
+        title: "{title}"
+        created: {$today}
+        author: {$principal}
+        {?tags: [{tags}]
+        }---
+
+        # {title}
+
+        {body}
+    tests:
+      - name: creates_a_runbook
+        input: { folder: runbooks, name: queue-backlog, title: Queue backlog above 10k, body: '1. Check the worker dashboard.', tags: 'queue, workers' }
+        expect: { path: runbooks/queue-backlog.md, type: file }
+      - name: never_overwrites_an_existing_note
+        input: { folder: runbooks, name: api-latency, title: API latency, body: Replaced. }
+        expectError: true
+      - name: rejects_names_with_slashes
+        input: { name: ../outside, title: Outside, body: Nope. }
+        expectError: true
+
+  - name: update_note
+    title: Update note
+    description: >-
+      Replace the full text of an existing note. Read it with read_note first and keep everything
+      you are not changing, including the front matter. Fails if the note does not exist.
+    operation: write
+    access: { scopes: ['handbook:write'] }
+    approval: { status: pending }
+    input:
+      type: object
+      properties:
+        path: *note_path
+        content: { type: string, minLength: 1, maxLength: 200000, description: The complete new text of the note. }
+      required: [path, content]
+    output: *entry
+    handler:
+      type: filesystem
+      integration: handbook
+      operation: write_text
+      writeMode: replace
+      path: '{path}'
+      content: '{content}'
+    tests:
+      - name: replaces_a_note
+        input: { path: runbooks/api-latency.md, content: "# API latency above SLO\n\nUpdated steps.\n" }
+        expect: { path: runbooks/api-latency.md, type: file }
+      - name: only_updates_existing_notes
+        input: { path: runbooks/new-alert.md, content: "# New alert\n" }
+        expectError: true
+
+  - name: log_oncall_event
+    title: Log on-call event
+    description: >-
+      Append a timestamped line to today's on-call log (oncall/YYYY-MM-DD.md, UTC), creating it
+      if needed. Use it for pages, actions taken and follow-ups during a shift.
+    operation: write
+    access: { scopes: ['handbook:write'] }
+    approval: { status: pending }
+    input:
+      type: object
+      properties:
+        event: { type: string, minLength: 3, maxLength: 1000, pattern: '^[^\r\n]+$', description: 'What happened or what you did, in one line, for example "Scaled api to 6 replicas".' }
+        service: { type: string, pattern: '^[a-z0-9][a-z0-9-]{0,39}$', description: 'Affected service, for example "api" or "status-pages".' }
+      required: [event]
+    output: *entry
+    handler:
+      type: filesystem
+      integration: handbook
+      operation: append_text
+      path: 'oncall/{$today}.md'
+      content: "- **{$time}** ({$principal}){? [{service}]} {event}\n"
+    tests:
+      - name: appends_to_todays_log
+        input: { event: Paged for ApiLatencyP95High and scaled api to 6 replicas, service: api }
+        expect: { type: file }
+      - name: rejects_multi_line_events
+        input: { event: "first line\nsecond line" }
+        expectError: true
+
+  - name: delete_note
+    title: Delete note
+    description: >-
+      Permanently delete one note. Only use it when the user explicitly asks to delete that note,
+      and confirm the path first.
+    operation: destructive
+    access: { scopes: ['handbook:delete'] }
+    approval: { status: pending }
+    input:
+      type: object
+      properties:
+        path: *note_path
+      required: [path]
+    output:
+      type: object
+      properties:
+        deleted: { type: string, description: Path of the deleted note. }
+      required: [deleted]
+    handler:
+      type: filesystem
+      integration: handbook
+      operation: delete
+      path: '{path}'
+    tests:
+      - name: deletes_a_note
+        input: { path: notes/scratch.md }
+        expect: { deleted: notes/scratch.md }
+      - name: missing_note
+        input: { path: notes/missing.md }
+        expectError: true
+
+resources:
+  - uri: handbook://index
+    name: handbook_index
+    title: Handbook index
+    description: The top-level files and folders of the handbook.
+    mimeType: application/json
+    handler:
+      type: filesystem
+      integration: handbook
+      operation: list_dir
+      path: .
+  - uri: handbook://oncall/today
+    name: todays_oncall_log
+    title: Today's on-call log
+    description: Today's on-call log (UTC). Reading it fails when nothing has been logged today.
+    mimeType: text/markdown
+    handler:
+      type: filesystem
+      integration: handbook
+      operation: read_text
+      path: 'oncall/{$today}.md'
+  - uri: handbook://guide
+    name: writing_guide
+    title: Handbook conventions
+    description: Where notes go, how they are named and which sections each kind of note has.
+    mimeType: text/markdown
+    handler:
+      type: static
+      value: |
+        # Handbook conventions
+
+        - Every note starts with front matter: title, created (YYYY-MM-DD), author and optional tags.
+        - Runbooks live in runbooks/ and are named after the alert or symptom in kebab-case, for
+          example api-latency.md. Sections: Alert, Check, Fix and Escalate, with exact commands in
+          backticks.
+        - Postmortems live in postmortems/ as YYYY-MM-DD-short-title.md. They are blameless.
+          Sections: Impact, Timeline (UTC), Root cause, What went well and Action items with owners.
+        - Decision records live in decisions/ as NNNN-short-title.md, numbered in order. Sections:
+          Status, Context, Decision and Consequences.
+        - The on-call log is one file per day, oncall/YYYY-MM-DD.md. Add entries with
+          log_oncall_event instead of editing the file.
+        - Anything else goes in notes/.
+
+prompts:
+  - name: write_runbook
+    title: Write a runbook
+    description: Draft a runbook for an alert from related notes, postmortems and on-call log entries.
+    arguments:
+      - { name: alert, description: 'Alert name or symptom, for example "QueueBacklogHigh".', required: true }
+      - { name: service, description: Affected service, default: the affected service }
+    messages:
+      - role: user
+        content: |
+          Draft a runbook for the alert "{{alert}}" on {{service}}.
+          1. Use search_notes with the alert name and the service to find related runbooks, postmortems and
+             on-call log entries, and read the relevant ones with read_note.
+          2. Follow the conventions in the handbook://guide resource: front matter, then Alert, Check, Fix and
+             Escalate sections with exact commands.
+          3. Show me the draft. Only after I confirm, save it with create_note in the runbooks folder under a
+             short kebab-case name.
+
+  - name: write_postmortem
+    title: Write a postmortem
+    description: Draft a blameless postmortem from the on-call logs of the incident day.
+    arguments:
+      - { name: incident, description: 'Short description, for example "status pages returned 502".', required: true }
+      - { name: date, description: Day the incident started (YYYY-MM-DD), required: true }
+    messages:
+      - role: user
+        content: |
+          Write a blameless postmortem for this incident: {{incident}}, starting on {{date}}.
+          1. Read the on-call log oncall/{{date}}.md with read_note for the timeline. If the incident ran past
+             midnight UTC, read the next day's log too.
+          2. Use search_notes to find related runbooks and earlier postmortems, and mention repeat causes.
+          3. Use the sections Impact, Timeline (UTC), Root cause, What went well and Action items with owners.
+          4. Show me the draft. Only after I confirm, save it with create_note in the postmortems folder named
+             {{date}}-short-title.
+
+  - name: shift_handover
+    title: On-call handover
+    description: Summarize recent on-call logs for the next engineer on call.
+    arguments:
+      - { name: days, description: How many days of logs to cover, default: '2' }
+    messages:
+      - role: user
+        content: |
+          Prepare an on-call handover. Today is {{$today}} (UTC).
+          1. Use list_notes with folder "oncall" and read the logs of the last {{days}} days with read_note.
+          2. Summarize ongoing incidents, open follow-ups with owners, alerts that fired more than once, and
+             runbooks that look outdated.
+          Keep it under 250 words and do not change any notes.
+
+devFixtures:
+  files:
+    handbook:
+      README.md: |
+        # Beacon on-call handbook
+
+        How the platform team runs Beacon in production.
+
+        - runbooks/: step-by-step fixes for known alerts.
+        - postmortems/: blameless write-ups of incidents, named YYYY-MM-DD-short-title.md.
+        - decisions/: architecture decision records, numbered NNNN-short-title.md.
+        - oncall/: one log per day, YYYY-MM-DD.md, appended to during the shift.
+        - notes/: anything else.
+
+        Escalation: page the secondary on-call after 15 minutes without progress, and the incident
+        commander for any outage that customers can see.
+      runbooks/api-latency.md: |
+        ---
+        title: "API latency above SLO"
+        created: 2026-03-02
+        author: maria.lopez
+        tags: [api, latency, slo]
+        ---
+
+        # API latency above SLO
+
+        ## Alert
+        `ApiLatencyP95High` fires when the p95 latency of the public API stays above 400 ms for
+        10 minutes. Dashboard: Grafana, "API overview".
+
+        ## Check
+        1. Compare p95 latency per endpoint. A single slow endpoint usually means a slow query.
+        2. Check the database dashboard for replica lag and connection saturation.
+        3. Check recent deploys with `kubectl rollout history deployment/api -n beacon`.
+
+        ## Fix
+        - Slow endpoint after a deploy: `kubectl rollout undo deployment/api -n beacon`.
+        - Connection pool saturated: `kubectl scale deployment/api --replicas=6 -n beacon`.
+        - Database replicas behind by more than 30 seconds: follow runbooks/database-failover.md.
+
+        ## Escalate
+        Page the database on-call if latency stays high for 30 minutes after these steps.
+      runbooks/certificate-renewal.md: |
+        ---
+        title: "Certificate renewal failed"
+        created: 2026-05-19
+        author: sam.okafor
+        tags: [tls, certificates, status-pages]
+        ---
+
+        # Certificate renewal failed
+
+        ## Alert
+        `CertificateExpiresSoon` fires 14 days before the certificate of a custom status-page
+        domain expires.
+
+        ## Check
+        1. Find the domain in the alert labels and run
+           `kubectl describe certificate <domain> -n status-pages`.
+        2. A failed HTTP-01 challenge usually means the customer's CNAME no longer points at
+           status.beacon.dev.
+
+        ## Fix
+        - CNAME missing: email the customer with the "custom domain DNS" support macro. Renewal
+          retries every hour.
+        - Rate limited by the certificate authority: wait one hour, then delete the failed order so
+          cert-manager retries.
+
+        ## Escalate
+        If a certificate expires in less than 48 hours, page the platform on-call.
+      runbooks/database-failover.md: |
+        ---
+        title: "Database failover"
+        created: 2026-01-12
+        author: maria.lopez
+        tags: [postgres, database, failover]
+        ---
+
+        # Database failover
+
+        ## Alert
+        Use this when the primary Postgres database is unhealthy or replica lag stays above 30 seconds.
+
+        ## Check
+        1. `patronictl list` shows the cluster state and the lag of each replica.
+        2. Confirm that writes are failing, not only slow, before you fail over.
+
+        ## Fix
+        1. Announce the failover in #incidents.
+        2. Run `patronictl switchover --candidate <healthy replica>` and confirm.
+        3. Watch the error rate on the API dashboard for 10 minutes.
+
+        ## Escalate
+        Open a postmortem if customers saw errors for more than five minutes.
+      postmortems/2026-10-14-status-page-outage.md: |
+        ---
+        title: "Status pages unavailable for 23 minutes"
+        created: 2026-10-15
+        author: sam.okafor
+        tags: [postmortem, status-pages]
+        ---
+
+        # Status pages unavailable for 23 minutes
+
+        2026-10-14, 14:02 to 14:25 UTC, severity 2.
+
+        ## Impact
+        Hosted status pages returned HTTP 502 for all customers. Monitoring and alerting were not
+        affected.
+
+        ## Timeline (UTC)
+        - 14:02 Deploy of status-page renderer v2.31 starts.
+        - 14:05 `StatusPage5xx` pages the on-call engineer.
+        - 14:17 Rollback starts after the new version fails to read its configuration.
+        - 14:25 Error rate back to normal.
+
+        ## Root cause
+        The new version expected a configuration key that only existed in staging.
+
+        ## What went well
+        The alert fired within three minutes and the rollback was quick once started.
+
+        ## Action items
+        - [ ] Validate configuration at startup and fail the readiness probe (owner: sam.okafor).
+        - [x] Add the missing key to the production configuration (owner: maria.lopez).
+      decisions/0007-store-check-results-in-postgres.md: |
+        ---
+        title: "Store check results in Postgres with daily partitions"
+        created: 2026-02-03
+        author: priya.nair
+        tags: [adr, postgres]
+        ---
+
+        # 0007: Store check results in Postgres with daily partitions
+
+        ## Status
+        Accepted.
+
+        ## Context
+        Check results grow by about 40 million rows per day. The previous store needed its own
+        cluster and on-call rotation.
+
+        ## Decision
+        Keep check results in Postgres, partitioned by day, and drop partitions older than 90 days.
+
+        ## Consequences
+        One database to operate. Reports older than 90 days use the monthly aggregates table.
+      oncall/2026-11-25.md: |
+        - **09:12:40** (maria.lopez) [api] ApiLatencyP95High fired, p95 at 520 ms on /v1/checks. Replica lag 45 s.
+        - **09:20:05** (maria.lopez) [database] Switched over to replica db-2 following runbooks/database-failover.md.
+        - **09:31:18** (maria.lopez) [api] Latency back under 300 ms. Follow-up: find out why db-1 fell behind.
+      oncall/2026-11-26.md: |
+        - **11:03:52** (sam.okafor) [status-pages] CertificateExpiresSoon for status.acme-shop.com. CNAME missing, customer emailed.
+        - **16:40:27** (sam.okafor) [database] db-1 fell behind because of a long analytics query. Query stopped, ticket OPS-412 filed.
+      notes/scratch.md: |
+        Ideas for the next platform sync:
+        - Move certificate alerts to the status-pages team.
+        - Retire the old metrics exporter.

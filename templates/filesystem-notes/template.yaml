@@ -1,0 +1,6 @@
+name: Team handbook (Markdown files)
+description: Browse, read and search a folder of Markdown runbooks, postmortems, decision records and on-call logs; create, update and log tools stay off until approved.
+category: files
+difficulty: starter
+order: 60
+tags: [filesystem, markdown, runbooks, notes, on-call]
