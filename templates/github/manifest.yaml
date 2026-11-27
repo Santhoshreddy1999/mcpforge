@@ -1,0 +1,1129 @@
+# GitHub template: repositories, code, issues, pull requests, commits, releases and Actions runs
+# through the GitHub REST API.
+#
+# Public data works without credentials (GitHub allows 60 anonymous requests per hour). Set
+# GITHUB_TOKEN to a fine-grained personal access token for private repositories, code search,
+# the write tools and 5,000 requests per hour; it is only sent when it is configured. For GitHub
+# Enterprise Server, set GITHUB_BASE_URL to https://<your-host>/api/v3.
+#
+# Repeated schemas and error messages use YAML anchors (&name) and aliases (*name).
+apiVersion: mcpforge.dev/v1
+kind: MCPServer
+metadata:
+  name: github-assistant
+  displayName: GitHub assistant
+  description: Explore repositories and code, search and triage issues, review pull requests, and check commits, releases and CI runs through the GitHub REST API. Issue, label and review write tools stay off until approved.
+  version: 0.1.0
+  domain: Software development
+  tags: [rest, github, issues, pull-requests, code-review]
+runtime:
+  language: python
+  transports: [stdio, streamable-http]
+auth:
+  type: api_key
+integrations:
+  - id: github
+    type: rest
+    preset: github
+    name: GitHub API
+    description: GitHub REST API. Anonymous access covers public data; GITHUB_TOKEN raises the rate limit and unlocks private repositories, code search and the write tools.
+    baseUrl: https://api.github.com
+    auth: { type: bearer, optional: true }
+    headers:
+      Accept: application/vnd.github+json
+      X-GitHub-Api-Version: '2022-11-28'
+    timeoutSeconds: 20
+tools:
+  # -- repositories and code -----------------------------------------------------------------------
+  - name: search_repositories
+    title: Search repositories
+    description: >-
+      Search repositories by keywords, optionally limited to an owner, primary language or topic.
+      Results are ordered by best match unless a sort is given. Private repositories appear only
+      when GITHUB_TOKEN can see them.
+    input:
+      type: object
+      properties:
+        query: { type: string, minLength: 1, maxLength: 200, description: 'Keywords, for example "mcp server" or "vector database".' }
+        owner: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9-]{0,38}$', description: Only repositories of this user or organization. }
+        language: &language { type: string, maxLength: 50, pattern: '^[A-Za-z0-9#+. -]+$', description: 'Primary language, for example "Python" or "TypeScript".' }
+        topic: { type: string, pattern: '^[a-z0-9][a-z0-9-]{0,49}$', description: 'Only repositories with this topic, for example "machine-learning".' }
+        sort: { type: string, enum: [stars, forks, updated], description: 'Sort by stars, forks or last update instead of best match.' }
+        limit: &limit { type: integer, minimum: 1, maximum: 100, default: 20, description: Maximum number of results (1-100). }
+        page: &page { type: integer, minimum: 1, maximum: 100, description: Page of results to return when paging through longer lists (1 is the first page). }
+      required: [query]
+    output:
+      type: array
+      items:
+        type: object
+        properties:
+          full_name: { type: string }
+          description: { type: string }
+          html_url: { type: string }
+          language: { type: string }
+          topics: { type: array, items: { type: string } }
+          stargazers_count: { type: integer }
+          forks_count: { type: integer }
+          open_issues_count: { type: integer }
+          archived: { type: boolean }
+          updated_at: { type: string }
+        required: [full_name, html_url]
+    handler:
+      type: http
+      integration: github
+      path: /search/repositories
+      query:
+        q: '{query}{? user:{owner}}{? language:"{language}"}{? topic:{topic}}'
+        sort: '{sort}'
+        order: desc
+        per_page: '{limit}'
+        page: '{page}'
+      responsePath: items
+      errorMessages: &errors
+        '401': GitHub rejected GITHUB_TOKEN because it is invalid or expired.
+        '404': Not found. Check the owner, repository, number and path; private repositories need a GITHUB_TOKEN that can see them.
+    tests:
+      - name: returns_matching_repositories
+        input: { query: mcp server, language: Python }
+        mock:
+          status: 200
+          body:
+            total_count: 1
+            incomplete_results: false
+            items:
+              - { full_name: octo/mcp-server, html_url: 'https://github.com/octo/mcp-server', language: Python, stargazers_count: 42, owner: { login: octo } }
+        expect: { result: [{ full_name: octo/mcp-server, stargazers_count: 42 }] }
+      - name: rejects_unsafe_language_values
+        input: { query: mcp, language: 'Python" user:"other' }
+        expectError: true
+
+  - name: get_repository
+    title: Get repository
+    description: >-
+      Get a repository's description, default branch, primary language, topics, license, visibility,
+      stars, forks, open issue count and last push time.
+    input:
+      type: object
+      properties:
+        owner: &owner { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9-]{0,38}$', description: 'Repository owner (user or organization), for example "octocat".' }
+        repo: &repo { type: string, pattern: '^\.?[A-Za-z0-9_-][A-Za-z0-9._-]{0,99}$', description: 'Repository name, for example "Hello-World".' }
+      required: [owner, repo]
+    output:
+      type: object
+      properties:
+        full_name: { type: string }
+        description: { type: string }
+        html_url: { type: string }
+        homepage: { type: string }
+        default_branch: { type: string }
+        language: { type: string }
+        topics: { type: array, items: { type: string } }
+        license:
+          type: object
+          properties:
+            spdx_id: { type: string }
+            name: { type: string }
+        visibility: { type: string }
+        archived: { type: boolean }
+        fork: { type: boolean }
+        stargazers_count: { type: integer }
+        forks_count: { type: integer }
+        open_issues_count: { type: integer, description: Open issues and pull requests together. }
+        pushed_at: { type: string }
+        created_at: { type: string }
+      required: [full_name, html_url, default_branch]
+    handler:
+      type: http
+      integration: github
+      path: /repos/{owner}/{repo}
+      errorMessages: *errors
+    tests:
+      - name: returns_repository_details
+        input: { owner: octocat, repo: Hello-World }
+        mock:
+          status: 200
+          body: { full_name: octocat/Hello-World, html_url: 'https://github.com/octocat/Hello-World', default_branch: master, license: null, stargazers_count: 3000, node_id: R_kgDOABCD }
+        expect: { full_name: octocat/Hello-World, default_branch: master }
+      - name: unknown_repository_is_an_error
+        input: { owner: octocat, repo: no-such-repo }
+        mock: { status: 404, body: { message: Not Found } }
+        expectError: true
+      - name: rejects_dot_segments
+        input: { owner: octocat, repo: '..' }
+        expectError: true
+
+  - name: list_directory
+    title: List directory
+    description: >-
+      List the files and folders at a path in a repository, or at the repository root when no path
+      is given, on the default branch or a given branch, tag or commit.
+    input:
+      type: object
+      properties:
+        owner: *owner
+        repo: *repo
+        path: &repo_path { type: string, maxLength: 1000, pattern: '^\.?[^/.\x00-\x1f][^/\x00-\x1f]*(/\.?[^/.\x00-\x1f][^/\x00-\x1f]*)*$', description: 'Path inside the repository without a leading slash, for example "src/app/main.py".' }
+        ref: &ref { type: string, maxLength: 250, pattern: '^[A-Za-z0-9._/-]+$', description: 'Branch, tag or commit SHA; the default branch when omitted.' }
+      required: [owner, repo]
+    output:
+      type: array
+      items:
+        type: object
+        properties:
+          name: { type: string }
+          path: { type: string }
+          type: { type: string, description: 'file, dir, symlink or submodule.' }
+          size: { type: integer, description: Size in bytes (0 for folders). }
+          html_url: { type: string }
+        required: [name, path, type]
+    handler:
+      type: http
+      integration: github
+      path: '/repos/{owner}/{repo}/contents{?/{path}}'
+      query:
+        ref: '{ref}'
+      errorMessages: *errors
+    tests:
+      - name: lists_the_repository_root
+        input: { owner: octocat, repo: Hello-World }
+        mock:
+          status: 200
+          body:
+            - { name: README, path: README, type: file, size: 13, sha: 980a0d5f19a64b4b30a87d4206aade58726b60e3 }
+            - { name: src, path: src, type: dir, size: 0 }
+        expect: { result: [{ name: README, type: file }, { name: src, type: dir }] }
+      - name: rejects_parent_directory_paths
+        input: { owner: octocat, repo: Hello-World, path: ../secrets }
+        expectError: true
+
+  - name: get_file_contents
+    title: Get file contents
+    description: >-
+      Read a text file from a repository on the default branch or a given branch, tag or commit.
+      Use list_directory or search_code to find paths. The whole file is returned, so prefer
+      specific files over generated or vendored ones.
+    input:
+      type: object
+      properties:
+        owner: *owner
+        repo: *repo
+        path: *repo_path
+        ref: *ref
+      required: [owner, repo, path]
+    output: { type: string, description: The file's text. }
+    handler:
+      type: http
+      integration: github
+      path: /repos/{owner}/{repo}/contents/{path}
+      headers:
+        Accept: application/vnd.github.raw+json
+      query:
+        ref: '{ref}'
+      errorMessages: *errors
+    tests:
+      - name: returns_the_raw_text
+        input: { owner: octocat, repo: Hello-World, path: docs/intro.md, ref: main }
+        mock: { status: 200, body: "# Intro\n\nHello World!\n", headers: { content-type: application/vnd.github.raw+json } }
+        expect: { result: "# Intro\n\nHello World!\n" }
+
+  - name: search_code
+    title: Search code
+    description: >-
+      Find files in a repository that contain the given terms, optionally limited to a path or a
+      language. GitHub only allows code search with GITHUB_TOKEN, and only the default branch is
+      indexed.
+    input:
+      type: object
+      properties:
+        owner: *owner
+        repo: *repo
+        query: { type: string, minLength: 1, maxLength: 200, description: 'Terms to find, for example "def handle_request".' }
+        path: { type: string, maxLength: 200, pattern: '^[^\s"]+$', description: 'Only files under this path, for example "src/".' }
+        language: *language
+        limit: *limit
+      required: [owner, repo, query]
+    output:
+      type: array
+      items:
+        type: object
+        properties:
+          name: { type: string }
+          path: { type: string }
+          html_url: { type: string }
+        required: [path]
+    handler:
+      type: http
+      integration: github
+      path: /search/code
+      query:
+        q: '{query} repo:{owner}/{repo}{? path:{path}}{? language:"{language}"}'
+        per_page: '{limit}'
+      responsePath: items
+      errorMessages:
+        '401': Code search needs GITHUB_TOKEN; GitHub does not allow it anonymously.
+        '404': Not found. Check the owner, repository, number and path; private repositories need a GITHUB_TOKEN that can see them.
+    tests:
+      - name: returns_matching_files
+        input: { owner: octocat, repo: Hello-World, query: greeting, path: src/ }
+        mock:
+          status: 200
+          body:
+            total_count: 1
+            items:
+              - { name: hello.py, path: src/hello.py, html_url: 'https://github.com/octocat/Hello-World/blob/main/src/hello.py', score: 1.0 }
+        expect: { result: [{ path: src/hello.py }] }
+      - name: anonymous_code_search_explains_the_token
+        input: { owner: octocat, repo: Hello-World, query: greeting }
+        mock: { status: 401, body: { message: Requires authentication } }
+        expectError: true
+
+  # -- issues and pull requests --------------------------------------------------------------------
+  - name: search_issues
+    title: Search issues and pull requests
+    description: >-
+      Search a repository's issues, or its pull requests with kind "pr", by state, label, author,
+      assignee and keywords, most recently updated first. The query also accepts GitHub search
+      qualifiers such as "comments:>5", "created:>=2026-01-01" or "is:merged".
+    input:
+      type: object
+      properties:
+        owner: *owner
+        repo: *repo
+        kind: { type: string, enum: [issue, pr], default: issue, description: Search issues or pull requests. }
+        state: { type: string, enum: [open, closed], description: Only open or only closed items; both when omitted. }
+        label: { type: string, maxLength: 100, pattern: '^[^"]+$', description: 'Only items with this label, for example "bug".' }
+        author: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9-]{0,38}$', description: Only items opened by this user. }
+        assignee: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9-]{0,38}$', description: Only items assigned to this user. }
+        query: { type: string, maxLength: 200, description: 'Keywords to find in titles and bodies, and optional search qualifiers.' }
+        sort: { type: string, enum: [updated, created, comments], default: updated, description: 'Field to sort by, newest or largest first.' }
+        limit: *limit
+        page: *page
+      required: [owner, repo]
+    output:
+      type: array
+      items:
+        type: object
+        properties:
+          number: { type: integer }
+          title: { type: string }
+          state: { type: string }
+          user: &user { type: object, properties: { login: { type: string } } }
+          labels: &labels { type: array, items: { type: object, properties: { name: { type: string } } } }
+          comments: { type: integer, description: Number of comments. }
+          created_at: { type: string }
+          updated_at: { type: string }
+          closed_at: { type: string }
+          html_url: { type: string }
+        required: [number, title, state, html_url]
+    handler:
+      type: http
+      integration: github
+      path: /search/issues
+      query:
+        q: 'repo:{owner}/{repo} is:{kind}{? state:{state}}{? label:"{label}"}{? author:{author}}{? assignee:{assignee}}{? {query}}'
+        sort: '{sort}'
+        order: desc
+        per_page: '{limit}'
+        page: '{page}'
+      responsePath: items
+      errorMessages: *errors
+    tests:
+      - name: returns_matching_issues
+        input: { owner: octocat, repo: Hello-World, state: open, label: good first issue }
+        mock:
+          status: 200
+          body:
+            total_count: 1
+            items:
+              - number: 7
+                title: Typo in README
+                state: open
+                user: { login: mona, id: 1 }
+                labels: [{ name: good first issue, color: 7057ff }]
+                comments: 2
+                html_url: 'https://github.com/octocat/Hello-World/issues/7'
+        expect: { result: [{ number: 7, user: { login: mona }, labels: [{ name: good first issue }] }] }
+      - name: rejects_unknown_kinds
+        input: { owner: octocat, repo: Hello-World, kind: discussion }
+        expectError: true
+
+  - name: get_issue
+    title: Get issue
+    description: >-
+      Get an issue or pull request by number with its body, state, labels, assignees, milestone and
+      comment count. Pull requests include a pull_request field; use get_pull_request for their
+      diff statistics and merge state.
+    input:
+      type: object
+      properties:
+        owner: *owner
+        repo: *repo
+        number: &number { type: integer, minimum: 1, description: Issue or pull request number. }
+      required: [owner, repo, number]
+    output:
+      type: object
+      properties:
+        number: { type: integer }
+        title: { type: string }
+        state: { type: string }
+        state_reason: { type: string, description: 'completed, not_planned or reopened.' }
+        body: { type: string }
+        user: *user
+        labels: *labels
+        assignees: &users { type: array, items: { type: object, properties: { login: { type: string } } } }
+        milestone: { type: object, properties: { title: { type: string }, due_on: { type: string } } }
+        comments: { type: integer }
+        created_at: { type: string }
+        updated_at: { type: string }
+        closed_at: { type: string }
+        html_url: { type: string }
+        pull_request: { type: object, description: Present when the item is a pull request., properties: { html_url: { type: string } } }
+      required: [number, title, state, html_url]
+    handler:
+      type: http
+      integration: github
+      path: /repos/{owner}/{repo}/issues/{number}
+      errorMessages: *errors
+    tests:
+      - name: returns_the_issue
+        input: { owner: octocat, repo: Hello-World, number: 7 }
+        mock:
+          status: 200
+          body:
+            number: 7
+            title: Typo in README
+            state: closed
+            state_reason: completed
+            body: The word "teh" should be "the".
+            user: { login: mona }
+            labels: []
+            assignees: [{ login: octocat }]
+            milestone: null
+            comments: 2
+            html_url: 'https://github.com/octocat/Hello-World/issues/7'
+        expect: { number: 7, state_reason: completed, assignees: [{ login: octocat }] }
+
+  - name: list_issue_comments
+    title: List issue comments
+    description: >-
+      List the comments on an issue or pull request in the order they were posted. Review comments
+      on specific lines of a pull request are not included.
+    input:
+      type: object
+      properties:
+        owner: *owner
+        repo: *repo
+        number: *number
+        limit: *limit
+        page: *page
+      required: [owner, repo, number]
+    output:
+      type: array
+      items:
+        type: object
+        properties:
+          id: { type: integer }
+          user: *user
+          author_association: { type: string, description: 'For example OWNER, MEMBER, CONTRIBUTOR or NONE.' }
+          body: { type: string }
+          created_at: { type: string }
+          updated_at: { type: string }
+          html_url: { type: string }
+        required: [id, body]
+    handler:
+      type: http
+      integration: github
+      path: /repos/{owner}/{repo}/issues/{number}/comments
+      query:
+        per_page: '{limit}'
+        page: '{page}'
+      errorMessages: *errors
+    tests:
+      - name: returns_the_comments
+        input: { owner: octocat, repo: Hello-World, number: 7, limit: 2 }
+        mock:
+          status: 200
+          body:
+            - { id: 101, user: { login: mona }, author_association: MEMBER, body: Thanks for the report!, created_at: '2026-03-01T10:00:00Z' }
+        expect: { result: [{ id: 101, author_association: MEMBER }] }
+
+  - name: list_pull_requests
+    title: List pull requests
+    description: >-
+      List a repository's pull requests by state and target branch, most recently updated first,
+      with author, head and base branches, draft status and merge time.
+    input:
+      type: object
+      properties:
+        owner: *owner
+        repo: *repo
+        state: { type: string, enum: [open, closed, all], default: open, description: Which pull requests to list. }
+        base: { type: string, maxLength: 250, pattern: '^[A-Za-z0-9._/-]+$', description: Only pull requests that target this branch. }
+        sort: { type: string, enum: [updated, created, popularity, long-running], default: updated, description: 'Sort order, newest first.' }
+        limit: *limit
+        page: *page
+      required: [owner, repo]
+    output:
+      type: array
+      items:
+        type: object
+        properties:
+          number: { type: integer }
+          title: { type: string }
+          state: { type: string }
+          draft: { type: boolean }
+          user: *user
+          head: &branch { type: object, properties: { ref: { type: string }, sha: { type: string } } }
+          base: *branch
+          labels: *labels
+          created_at: { type: string }
+          updated_at: { type: string }
+          merged_at: { type: string, description: When the pull request was merged; empty if it was closed without merging. }
+          html_url: { type: string }
+        required: [number, title, state, html_url]
+    handler:
+      type: http
+      integration: github
+      path: /repos/{owner}/{repo}/pulls
+      query:
+        state: '{state}'
+        base: '{base}'
+        sort: '{sort}'
+        direction: desc
+        per_page: '{limit}'
+        page: '{page}'
+      errorMessages: *errors
+    tests:
+      - name: returns_open_pull_requests
+        input: { owner: octocat, repo: Hello-World, base: main }
+        mock:
+          status: 200
+          body:
+            - number: 12
+              title: Add greeting
+              state: open
+              draft: false
+              user: { login: mona }
+              head: { ref: feature/greeting, sha: 6dcb09b }
+              base: { ref: main, sha: '7638417' }
+              labels: []
+              merged_at: null
+              html_url: 'https://github.com/octocat/Hello-World/pull/12'
+        expect: { result: [{ number: 12, head: { ref: feature/greeting }, base: { ref: main } }] }
+
+  - name: get_pull_request
+    title: Get pull request
+    description: >-
+      Get a pull request with its description, head and base branches, merge state, reviewers,
+      and the number of commits, changed files, additions and deletions.
+    input:
+      type: object
+      properties:
+        owner: *owner
+        repo: *repo
+        number: { type: integer, minimum: 1, description: Pull request number. }
+      required: [owner, repo, number]
+    output:
+      type: object
+      properties:
+        number: { type: integer }
+        title: { type: string }
+        state: { type: string }
+        draft: { type: boolean }
+        body: { type: string }
+        user: *user
+        head: *branch
+        base: *branch
+        labels: *labels
+        requested_reviewers: *users
+        merged: { type: boolean }
+        merged_by: *user
+        merged_at: { type: string }
+        mergeable: { type: boolean, description: Empty while GitHub is still computing it. }
+        mergeable_state: { type: string, description: 'For example clean, blocked, behind, dirty or unstable.' }
+        commits: { type: integer }
+        changed_files: { type: integer }
+        additions: { type: integer }
+        deletions: { type: integer }
+        comments: { type: integer }
+        review_comments: { type: integer }
+        created_at: { type: string }
+        updated_at: { type: string }
+        html_url: { type: string }
+      required: [number, title, state, html_url]
+    handler:
+      type: http
+      integration: github
+      path: /repos/{owner}/{repo}/pulls/{number}
+      errorMessages: *errors
+    tests:
+      - name: returns_merge_state_and_size
+        input: { owner: octocat, repo: Hello-World, number: 12 }
+        mock:
+          status: 200
+          body:
+            number: 12
+            title: Add greeting
+            state: open
+            head: { ref: feature/greeting, sha: 6dcb09b }
+            base: { ref: main, sha: '7638417' }
+            merged: false
+            merged_by: null
+            mergeable: null
+            mergeable_state: unknown
+            commits: 3
+            changed_files: 2
+            additions: 40
+            deletions: 5
+            html_url: 'https://github.com/octocat/Hello-World/pull/12'
+        expect: { number: 12, changed_files: 2, head: { sha: 6dcb09b } }
+
+  - name: list_pull_request_files
+    title: List pull request files
+    description: >-
+      List the files a pull request changes, with their status, line counts and unified diff patch.
+      GitHub omits the patch for binary and very large files.
+    input:
+      type: object
+      properties:
+        owner: *owner
+        repo: *repo
+        number: { type: integer, minimum: 1, description: Pull request number. }
+        limit: { type: integer, minimum: 1, maximum: 100, default: 30, description: Maximum number of files (1-100). }
+        page: *page
+      required: [owner, repo, number]
+    output:
+      type: array
+      items:
+        type: object
+        properties:
+          filename: { type: string }
+          status: { type: string, description: 'added, removed, modified, renamed, copied, changed or unchanged.' }
+          previous_filename: { type: string, description: The old path of a renamed file. }
+          additions: { type: integer }
+          deletions: { type: integer }
+          changes: { type: integer }
+          patch: { type: string, description: Unified diff of the change. }
+        required: [filename, status]
+    handler:
+      type: http
+      integration: github
+      path: /repos/{owner}/{repo}/pulls/{number}/files
+      query:
+        per_page: '{limit}'
+        page: '{page}'
+      errorMessages: *errors
+    tests:
+      - name: returns_changed_files_with_patches
+        input: { owner: octocat, repo: Hello-World, number: 12 }
+        mock:
+          status: 200
+          body:
+            - { filename: src/hello.py, status: modified, additions: 2, deletions: 1, changes: 3, patch: "@@ -1 +1,2 @@\n-print('hi')\n+print('hello')\n+print('world')", sha: bbcd538 }
+        expect: { result: [{ filename: src/hello.py, status: modified, additions: 2 }] }
+
+  # -- history, releases and CI --------------------------------------------------------------------
+  - name: list_commits
+    title: List commits
+    description: >-
+      List commits on a branch, tag or commit (the default branch when omitted), newest first,
+      optionally only those touching a path, by an author, or within a time range.
+    input:
+      type: object
+      properties:
+        owner: *owner
+        repo: *repo
+        ref: *ref
+        path: *repo_path
+        author: { type: string, maxLength: 254, pattern: '^[^\s]+$', description: GitHub username or commit email address. }
+        since: { type: string, pattern: '^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2}))?$', description: 'Only commits after this time (ISO 8601), for example 2026-01-31 or 2026-01-31T09:00:00Z.' }
+        until: { type: string, pattern: '^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2}))?$', description: Only commits before this time (ISO 8601). }
+        limit: *limit
+        page: *page
+      required: [owner, repo]
+    output:
+      type: array
+      items:
+        type: object
+        properties:
+          sha: { type: string }
+          commit:
+            type: object
+            properties:
+              message: { type: string }
+              author: { type: object, properties: { name: { type: string }, date: { type: string } } }
+          author: { type: object, description: 'The GitHub account of the author, when GitHub can match one.', properties: { login: { type: string } } }
+          html_url: { type: string }
+        required: [sha, commit]
+    handler:
+      type: http
+      integration: github
+      path: /repos/{owner}/{repo}/commits
+      query:
+        sha: '{ref}'
+        path: '{path}'
+        author: '{author}'
+        since: '{since}'
+        until: '{until}'
+        per_page: '{limit}'
+        page: '{page}'
+      errorMessages:
+        '401': GitHub rejected GITHUB_TOKEN because it is invalid or expired.
+        '404': Not found. Check the owner, repository, number and path; private repositories need a GITHUB_TOKEN that can see them.
+        '409': The repository is empty, so it has no commits yet.
+    tests:
+      - name: returns_recent_commits
+        input: { owner: octocat, repo: Hello-World, since: '2026-01-01', path: README }
+        mock:
+          status: 200
+          body:
+            - sha: 7fd1a60b01f91b314f59955a4e4d4e80d8edf11d
+              commit: { message: Merge pull request 6, author: { name: The Octocat, date: '2026-03-06T23:01:12Z' }, tree: { sha: b4eecaf } }
+              author: { login: octocat }
+              html_url: 'https://github.com/octocat/Hello-World/commit/7fd1a60b01f91b314f59955a4e4d4e80d8edf11d'
+        expect: { result: [{ commit: { author: { name: The Octocat } }, author: { login: octocat } }] }
+      - name: rejects_free_form_dates
+        input: { owner: octocat, repo: Hello-World, since: last tuesday }
+        expectError: true
+
+  - name: list_releases
+    title: List releases
+    description: >-
+      List a repository's releases, newest first, with tag, name, release notes and whether each
+      is a draft or prerelease.
+    input:
+      type: object
+      properties:
+        owner: *owner
+        repo: *repo
+        limit: { type: integer, minimum: 1, maximum: 100, default: 10, description: Maximum number of releases (1-100). }
+        page: *page
+      required: [owner, repo]
+    output:
+      type: array
+      items:
+        type: object
+        properties:
+          tag_name: { type: string }
+          name: { type: string }
+          draft: { type: boolean }
+          prerelease: { type: boolean }
+          published_at: { type: string }
+          author: *user
+          body: { type: string, description: Release notes in Markdown. }
+          html_url: { type: string }
+        required: [tag_name, html_url]
+    handler:
+      type: http
+      integration: github
+      path: /repos/{owner}/{repo}/releases
+      query:
+        per_page: '{limit}'
+        page: '{page}'
+      errorMessages: *errors
+    tests:
+      - name: returns_releases
+        input: { owner: octocat, repo: Hello-World, limit: 1 }
+        mock:
+          status: 200
+          body:
+            - { tag_name: v1.0.0, name: First release, draft: false, prerelease: false, published_at: '2026-02-01T12:00:00Z', html_url: 'https://github.com/octocat/Hello-World/releases/tag/v1.0.0' }
+        expect: { result: [{ tag_name: v1.0.0, prerelease: false }] }
+
+  - name: list_workflow_runs
+    title: List workflow runs
+    description: >-
+      List recent GitHub Actions workflow runs, newest first, optionally for one branch, status or
+      triggering event. Use it to check whether CI passed for a branch or pull request.
+    input:
+      type: object
+      properties:
+        owner: *owner
+        repo: *repo
+        branch: { type: string, maxLength: 250, pattern: '^[A-Za-z0-9._/-]+$', description: Only runs for this branch. }
+        status: { type: string, enum: [queued, in_progress, completed, success, failure, cancelled, skipped, timed_out, action_required], description: Only runs with this status or conclusion. }
+        event: { type: string, enum: [push, pull_request, schedule, workflow_dispatch, release, merge_group], description: Only runs triggered by this event. }
+        limit: { type: integer, minimum: 1, maximum: 100, default: 10, description: Maximum number of runs (1-100). }
+        page: *page
+      required: [owner, repo]
+    output:
+      type: array
+      items:
+        type: object
+        properties:
+          id: { type: integer }
+          name: { type: string, description: Workflow name. }
+          display_title: { type: string }
+          head_branch: { type: string }
+          head_sha: { type: string }
+          event: { type: string }
+          status: { type: string }
+          conclusion: { type: string, description: 'success, failure, cancelled, skipped or timed_out once completed.' }
+          run_number: { type: integer }
+          run_attempt: { type: integer }
+          created_at: { type: string }
+          updated_at: { type: string }
+          html_url: { type: string }
+        required: [id, status, html_url]
+    handler:
+      type: http
+      integration: github
+      path: /repos/{owner}/{repo}/actions/runs
+      query:
+        branch: '{branch}'
+        status: '{status}'
+        event: '{event}'
+        per_page: '{limit}'
+        page: '{page}'
+      responsePath: workflow_runs
+      errorMessages: *errors
+    tests:
+      - name: returns_runs_with_conclusions
+        input: { owner: octocat, repo: Hello-World, branch: main, status: failure }
+        mock:
+          status: 200
+          body:
+            total_count: 1
+            workflow_runs:
+              - { id: 30433642, name: CI, display_title: Add greeting, head_branch: main, event: push, status: completed, conclusion: failure, run_number: 562, html_url: 'https://github.com/octocat/Hello-World/actions/runs/30433642' }
+        expect: { result: [{ name: CI, conclusion: failure }] }
+
+  - name: list_labels
+    title: List labels
+    description: List the labels defined in a repository with their descriptions, for choosing labels when triaging.
+    input:
+      type: object
+      properties:
+        owner: *owner
+        repo: *repo
+        limit: { type: integer, minimum: 1, maximum: 100, default: 100, description: Maximum number of labels (1-100). }
+      required: [owner, repo]
+    output:
+      type: array
+      items:
+        type: object
+        properties:
+          name: { type: string }
+          description: { type: string }
+          color: { type: string }
+        required: [name]
+    handler:
+      type: http
+      integration: github
+      path: /repos/{owner}/{repo}/labels
+      query:
+        per_page: '{limit}'
+      errorMessages: *errors
+    tests:
+      - name: returns_labels
+        input: { owner: octocat, repo: Hello-World }
+        mock:
+          status: 200
+          body:
+            - { id: 208045946, name: bug, description: Something isn't working, color: d73a4a, default: true }
+        expect: { result: [{ name: bug, color: d73a4a }] }
+
+  # -- write tools (off until approved; need a token with Issues or Pull requests write access) ----
+  - name: create_issue
+    title: Create issue
+    description: >-
+      Open a new issue with a title and optional Markdown body, labels and assignees. Labels and
+      assignees that the token cannot set are ignored by GitHub.
+    input:
+      type: object
+      properties:
+        owner: *owner
+        repo: *repo
+        title: { type: string, minLength: 1, maxLength: 256, description: Issue title. }
+        body: { type: string, maxLength: 65536, description: Issue description in Markdown. }
+        labels: { type: array, maxItems: 20, items: { type: string, maxLength: 100 }, description: Labels to add. }
+        assignees: { type: array, maxItems: 10, items: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9-]{0,38}$' }, description: Usernames to assign. }
+      required: [owner, repo, title]
+    output: &written_issue
+      type: object
+      properties:
+        number: { type: integer }
+        title: { type: string }
+        state: { type: string }
+        state_reason: { type: string }
+        labels: *labels
+        assignees: *users
+        html_url: { type: string }
+      required: [number, html_url]
+    handler:
+      type: http
+      integration: github
+      method: POST
+      path: /repos/{owner}/{repo}/issues
+      body:
+        title: '{title}'
+        body: '{body}'
+        labels: '{labels}'
+        assignees: '{assignees}'
+      errorMessages: &write_errors
+        '401': GitHub rejected GITHUB_TOKEN because it is invalid or expired.
+        '403': GITHUB_TOKEN is missing or lacks write access to this repository.
+        '404': Not found, or GITHUB_TOKEN cannot see this repository. Write tools need a token with write access.
+        '410': Issues are disabled for this repository.
+        '422': GitHub rejected the change; check labels, assignees and the issue state.
+    operation: write
+    access: { scopes: ['github:write'] }
+    approval: { status: pending }
+    tests:
+      - name: returns_the_new_issue
+        input: { owner: octocat, repo: Hello-World, title: Crash on start, labels: [bug] }
+        mock:
+          status: 201
+          body: { number: 42, title: Crash on start, state: open, labels: [{ name: bug }], html_url: 'https://github.com/octocat/Hello-World/issues/42' }
+        expect: { number: 42, state: open, labels: [{ name: bug }] }
+      - name: missing_write_access_is_explained
+        input: { owner: octocat, repo: Hello-World, title: Crash on start }
+        mock: { status: 404, body: { message: Not Found } }
+        expectError: true
+
+  - name: update_issue
+    title: Update issue
+    description: >-
+      Change an issue's title, body, labels or assignees, or close or reopen it. Only the fields
+      you pass change; labels and assignees replace the current lists.
+    input:
+      type: object
+      properties:
+        owner: *owner
+        repo: *repo
+        number: *number
+        title: { type: string, minLength: 1, maxLength: 256, description: New title. }
+        body: { type: string, maxLength: 65536, description: New description in Markdown. }
+        state: { type: string, enum: [open, closed], description: Close or reopen the issue. }
+        state_reason: { type: string, enum: [completed, not_planned, reopened], description: Why the issue was closed or reopened. }
+        labels: { type: array, maxItems: 20, items: { type: string, maxLength: 100 }, description: The complete new list of labels. }
+        assignees: { type: array, maxItems: 10, items: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9-]{0,38}$' }, description: The complete new list of assignees. }
+      required: [owner, repo, number]
+    output: *written_issue
+    handler:
+      type: http
+      integration: github
+      method: PATCH
+      path: /repos/{owner}/{repo}/issues/{number}
+      body:
+        title: '{title}'
+        body: '{body}'
+        state: '{state}'
+        state_reason: '{state_reason}'
+        labels: '{labels}'
+        assignees: '{assignees}'
+      errorMessages: *write_errors
+    operation: write
+    access: { scopes: ['github:write'] }
+    approval: { status: pending }
+    tests:
+      - name: closes_the_issue
+        input: { owner: octocat, repo: Hello-World, number: 42, state: closed, state_reason: not_planned }
+        mock:
+          status: 200
+          body: { number: 42, title: Crash on start, state: closed, state_reason: not_planned, html_url: 'https://github.com/octocat/Hello-World/issues/42' }
+        expect: { number: 42, state: closed, state_reason: not_planned }
+
+  - name: add_issue_comment
+    title: Add comment
+    description: Post a Markdown comment on an issue or pull request.
+    input:
+      type: object
+      properties:
+        owner: *owner
+        repo: *repo
+        number: *number
+        body: { type: string, minLength: 1, maxLength: 65536, description: Comment text in Markdown. }
+      required: [owner, repo, number, body]
+    output:
+      type: object
+      properties:
+        id: { type: integer }
+        html_url: { type: string }
+        created_at: { type: string }
+      required: [id, html_url]
+    handler:
+      type: http
+      integration: github
+      method: POST
+      path: /repos/{owner}/{repo}/issues/{number}/comments
+      body:
+        body: '{body}'
+      errorMessages: *write_errors
+    operation: write
+    access: { scopes: ['github:write'] }
+    approval: { status: pending }
+    tests:
+      - name: returns_the_comment_link
+        input: { owner: octocat, repo: Hello-World, number: 42, body: Thanks! Fixed in 1.0.1. }
+        mock:
+          status: 201
+          body: { id: 1, html_url: 'https://github.com/octocat/Hello-World/issues/42#issuecomment-1', created_at: '2026-03-01T10:00:00Z' }
+        expect: { id: 1 }
+
+  - name: add_labels
+    title: Add labels
+    description: Add labels to an issue or pull request, keeping its existing labels. Returns all labels it now has.
+    input:
+      type: object
+      properties:
+        owner: *owner
+        repo: *repo
+        number: *number
+        labels: { type: array, minItems: 1, maxItems: 20, items: { type: string, maxLength: 100 }, description: Labels to add. Missing labels are created by GitHub. }
+      required: [owner, repo, number, labels]
+    output:
+      type: array
+      items:
+        type: object
+        properties:
+          name: { type: string }
+        required: [name]
+    handler:
+      type: http
+      integration: github
+      method: POST
+      path: /repos/{owner}/{repo}/issues/{number}/labels
+      body:
+        labels: '{labels}'
+      errorMessages: *write_errors
+    operation: write
+    access: { scopes: ['github:write'] }
+    approval: { status: pending }
+    tests:
+      - name: returns_all_labels
+        input: { owner: octocat, repo: Hello-World, number: 42, labels: [needs-triage] }
+        mock:
+          status: 200
+          body: [{ name: bug, color: d73a4a }, { name: needs-triage, color: ededed }]
+        expect: { result: [{ name: bug }, { name: needs-triage }] }
+
+  - name: create_pull_request_review
+    title: Submit pull request review
+    description: >-
+      Submit a review on a pull request: a comment, an approval or a request for changes, with a
+      Markdown summary. Approvals count toward branch protection, so confirm with the user first.
+    input:
+      type: object
+      properties:
+        owner: *owner
+        repo: *repo
+        number: { type: integer, minimum: 1, description: Pull request number. }
+        event: { type: string, enum: [COMMENT, APPROVE, REQUEST_CHANGES], default: COMMENT, description: Kind of review. }
+        body: { type: string, minLength: 1, maxLength: 65536, description: Review summary in Markdown. }
+        commit_id: { type: string, pattern: '^[0-9a-f]{7,40}$', description: The head commit that was reviewed; GitHub uses the latest one when omitted. }
+      required: [owner, repo, number, body]
+    output:
+      type: object
+      properties:
+        id: { type: integer }
+        state: { type: string, description: 'COMMENTED, APPROVED or CHANGES_REQUESTED.' }
+        submitted_at: { type: string }
+        html_url: { type: string }
+      required: [id, state]
+    handler:
+      type: http
+      integration: github
+      method: POST
+      path: /repos/{owner}/{repo}/pulls/{number}/reviews
+      body:
+        event: '{event}'
+        body: '{body}'
+        commit_id: '{commit_id}'
+      errorMessages: *write_errors
+    operation: write
+    access: { scopes: ['github:write'] }
+    approval: { status: pending }
+    tests:
+      - name: submits_a_comment_review
+        input: { owner: octocat, repo: Hello-World, number: 12, body: Looks good apart from the missing test. }
+        mock:
+          status: 200
+          body: { id: 80, state: COMMENTED, submitted_at: '2026-03-01T10:00:00Z', html_url: 'https://github.com/octocat/Hello-World/pull/12#pullrequestreview-80' }
+        expect: { id: 80, state: COMMENTED }
+      - name: own_pull_requests_cannot_be_approved
+        input: { owner: octocat, repo: Hello-World, number: 12, event: APPROVE, body: LGTM }
+        mock: { status: 422, body: { message: 'Unprocessable Entity', errors: ['Can not approve your own pull request'] } }
+        expectError: true
+
+resources:
+  - uri: github://repos/{owner}/{repo}/readme
+    name: repository_readme
+    title: Repository README
+    description: The README of a repository's default branch, as Markdown.
+    mimeType: text/markdown
+    handler:
+      type: http
+      integration: github
+      path: /repos/{owner}/{repo}/readme
+      headers:
+        Accept: application/vnd.github.raw+json
+      errorMessages: *errors
+  - uri: github://rate-limit
+    name: rate_limit
+    title: API rate limits
+    description: Remaining GitHub API requests per category and when each limit resets (UNIX time). Anonymous use allows 60 core requests per hour; a token allows 5,000.
+    handler:
+      type: http
+      integration: github
+      path: /rate_limit
+      responsePath: resources
+
+prompts:
+  - name: triage_issues
+    title: Triage open issues
+    description: Review recent open issues and propose labels, priority, duplicates and next steps without changing anything.
+    arguments:
+      - { name: owner, description: Repository owner, required: true }
+      - { name: repo, description: Repository name, required: true }
+      - { name: window, description: 'Which issues to look at, for example "opened in the last 7 days".', default: opened in the last 14 days }
+    messages:
+      - role: user
+        content: |
+          Triage the open issues of {{owner}}/{{repo}} {{window}}. Today is {{$today}}.
+          1. Use list_labels to learn the labels this repository uses.
+          2. Use search_issues with state "open" and a created:>=YYYY-MM-DD qualifier in the query to find the
+             issues, then get_issue and list_issue_comments for the ones that need more context.
+          3. For each issue propose labels from the existing set, a priority from P0 (urgent) to P3 (nice to have),
+             possible duplicates (search for similar titles), and a one-line next step.
+          Present the result as a table. Do not change anything on GitHub. If I confirm specific changes,
+          apply them with add_labels or add_issue_comment, if those tools are enabled.
+
+  - name: review_pull_request
+    title: Review a pull request
+    description: Read a pull request's description, diff, discussion and CI status and draft a structured review.
+    arguments:
+      - { name: owner, description: Repository owner, required: true }
+      - { name: repo, description: Repository name, required: true }
+      - { name: number, description: Pull request number, required: true }
+      - { name: focus, description: What to pay most attention to, default: 'correctness, security, tests and readability' }
+    messages:
+      - role: user
+        content: |
+          Review pull request #{{number}} in {{owner}}/{{repo}}, focusing on {{focus}}.
+          1. get_pull_request for the description, size, head commit and merge state.
+          2. list_pull_request_files for the diff. For context around a change, use get_file_contents with ref set
+             to the head commit SHA.
+          3. list_workflow_runs with the head branch to check CI, and list_issue_comments for the discussion.
+          Write the review with a short summary, blocking problems (file and line), suggestions and open questions.
+          Do not submit it. If I ask you to, use create_pull_request_review with event COMMENT unless I say otherwise.
+
+  - name: activity_report
+    title: Repository activity report
+    description: Summarize recent commits, merged pull requests, issues, releases and failed CI runs.
+    arguments:
+      - { name: owner, description: Repository owner, required: true }
+      - { name: repo, description: Repository name, required: true }
+      - { name: days, description: How many days to cover, default: '7' }
+    messages:
+      - role: user
+        content: |
+          Summarize the activity in {{owner}}/{{repo}} over the last {{days}} days. Today is {{$today}}.
+          Work out the start date, then use:
+          - list_commits with since set to that date,
+          - search_issues with kind "pr" and the query "is:merged merged:>=DATE" for merged pull requests,
+          - search_issues with the queries "created:>=DATE" and "closed:>=DATE" for opened and closed issues,
+          - list_releases for releases published in the period,
+          - list_workflow_runs with status "failure" for broken builds.
+          Group the changes by theme, name the main contributors, and call out risks such as failing CI or
+          long-open pull requests. Keep it under 300 words.

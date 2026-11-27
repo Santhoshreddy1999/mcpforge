@@ -1,0 +1,6 @@
+name: GitHub assistant
+description: Explore repositories and code, search and triage issues, review pull requests, and check commits, releases and CI runs through the GitHub REST API; issue, label and review write tools stay off until approved.
+category: api
+difficulty: intermediate
+order: 50
+tags: [github, rest, issues, pull-requests, code-review]

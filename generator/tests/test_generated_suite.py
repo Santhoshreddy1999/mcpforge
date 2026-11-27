@@ -8,11 +8,14 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 
 from mcpforge_generator.ai import draft_manifest
 from mcpforge_generator.codegen.pipeline import generate
 from mcpforge_generator.codegen.sync import apply_sync, plan_sync
 from mcpforge_generator.targets import GenerateOptions
+
+from .conftest import REPO
 
 pytestmark = pytest.mark.slow
 
@@ -47,6 +50,13 @@ def _run_suite(manifest: dict[str, Any], directory: Path) -> str:
 
 def test_bike_example_suite(bike_source: dict[str, Any], tmp_path: Path) -> None:
     output = _run_suite(bike_source, tmp_path / "bike-manager")
+    assert "passed" in output
+
+
+@pytest.mark.parametrize("template_id", sorted(p.parent.name for p in (REPO / "templates").glob("*/manifest.yaml")))
+def test_template_suite(template_id: str, tmp_path: Path) -> None:
+    manifest = yaml.safe_load((REPO / "templates" / template_id / "manifest.yaml").read_text(encoding="utf-8"))
+    output = _run_suite(_approve_writes(manifest), tmp_path / template_id)
     assert "passed" in output
 
 
