@@ -90,7 +90,9 @@ async def introspect_mongo(dsn: str, *, database: str | None, max_collections: i
             except ConfigurationError:
                 db_name = None
         if not db_name:
-            raise IntrospectionError("A database name is required (in the connection string or the database field).")
+            raise IntrospectionError(
+                "A database name is required (in the connection string or the database field).", code="invalid_dsn"
+            )
         db = client[db_name]
         snapshot = Snapshot("mongodb", db_name)
         infos = [c async for c in await db.list_collections()]

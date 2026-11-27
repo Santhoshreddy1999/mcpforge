@@ -22,7 +22,15 @@ MAX_TABLES = 200
 
 
 class IntrospectionError(Exception):
-    """Connection or catalog failure; the message never contains credentials."""
+    """Connection or catalog failure; the message never contains credentials.
+
+    ``code`` is ``invalid_dsn`` or ``egress_denied`` for problems with the request itself and
+    ``introspection_failed`` when the database could not be reached or read.
+    """
+
+    def __init__(self, message: str, *, code: str = "introspection_failed") -> None:
+        super().__init__(message)
+        self.code = code
 
 
 @dataclass
@@ -113,10 +121,10 @@ def dsn_hosts(engine: str, dsn: str) -> list[tuple[str, int]]:
     parts = urlsplit(dsn)
     schemes = {"postgres": ("postgres", "postgresql"), "mysql": ("mysql",), "mongodb": ("mongodb", "mongodb+srv")}
     if parts.scheme not in schemes[engine]:
-        raise IntrospectionError(f"DSN scheme must be one of {', '.join(schemes[engine])}://")
+        raise IntrospectionError(f"DSN scheme must be one of {', '.join(schemes[engine])}://", code="invalid_dsn")
     netloc = parts.netloc.rsplit("@", 1)[-1]
     if not netloc:
-        raise IntrospectionError("DSN has no host.")
+        raise IntrospectionError("DSN has no host.", code="invalid_dsn")
     if parts.scheme == "mongodb+srv":
         return _srv_targets(netloc)
     hosts = []
@@ -145,7 +153,7 @@ def check_dsn(engine: str, dsn: str, *, allow_private: bool) -> None:
         try:
             check_host(host, port, allow_private=allow_private)
         except EgressDeniedError as exc:
-            raise IntrospectionError(str(exc)) from None
+            raise IntrospectionError(str(exc), code="egress_denied") from None
 
 
 async def introspect(
@@ -159,9 +167,9 @@ async def introspect(
     max_tables: int = MAX_TABLES,
 ) -> Snapshot:
     if engine not in ENGINES:
-        raise IntrospectionError(f"engine must be one of: {', '.join(ENGINES)}.")
+        raise IntrospectionError(f"engine must be one of: {', '.join(ENGINES)}.", code="invalid_dsn")
     if schema is not None and not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_$]{0,62}", schema):
-        raise IntrospectionError("schema must be a plain identifier.")
+        raise IntrospectionError("schema must be a plain identifier.", code="invalid_dsn")
     await asyncio.to_thread(check_dsn, engine, dsn, allow_private=allow_private)
     try:
         async with asyncio.timeout(timeout):
@@ -179,6 +187,6 @@ async def introspect(
     except TimeoutError:
         raise
     except IntrospectionError as exc:
-        raise IntrospectionError(redact(str(exc), dsn)) from None
+        raise IntrospectionError(redact(str(exc), dsn), code=exc.code) from None
     except Exception as exc:  # noqa: BLE001 - driver errors are reported, never raised raw
         raise IntrospectionError(redact(f"{exc.__class__.__name__}: {exc}", dsn)) from None

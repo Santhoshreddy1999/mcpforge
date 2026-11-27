@@ -147,6 +147,9 @@ def _structured(
         return "", None, [f"{exc} Reply with one JSON object."]
     reply = str(parsed.get("reply") or "").strip()
     data = parsed.get("data")
+    if data is None:
+        # Models regularly flatten {"reply", "data": {...}} into one object.
+        data = {k: v for k, v in parsed.items() if k != "reply"} or None
     if not isinstance(data, dict):
         return reply, None, ['"data" must be a JSON object.']
     checker = _CHECKS.get(task)

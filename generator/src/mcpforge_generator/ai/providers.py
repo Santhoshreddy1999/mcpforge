@@ -127,7 +127,7 @@ class Provider:
         try:
             reply = await chat.ainvoke([kinds[m.role](content=m.content) for m in messages])
         except Exception as exc:
-            raise ProviderError(_describe_failure(self.name, exc)) from exc
+            raise ProviderError(_describe_failure(self.name, exc), code=_failure_code(exc)) from exc
         text = reply.text if not callable(reply.text) else reply.text()
         usage = getattr(reply, "usage_metadata", None) or {}
         return Completion(
@@ -138,15 +138,34 @@ class Provider:
         )
 
 
+def _status(exc: Exception) -> int | None:
+    return getattr(exc, "status_code", None) or getattr(getattr(exc, "response", None), "status_code", None)
+
+
+def _is_timeout(exc: Exception) -> bool:
+    return isinstance(exc, TimeoutError) or "timeout" in type(exc).__name__.lower()
+
+
+def _failure_code(exc: Exception) -> str:
+    status = _status(exc)
+    if status in (401, 403):
+        return "provider_rejected"
+    if status == 404:
+        return "model_not_found"
+    if status == 429:
+        return "provider_rate_limited"
+    return "provider_timeout" if _is_timeout(exc) else "provider_error"
+
+
 def _describe_failure(name: str, exc: Exception) -> str:
-    status = getattr(exc, "status_code", None) or getattr(getattr(exc, "response", None), "status_code", None)
+    status = _status(exc)
     if status in (401, 403):
         return f"{name} rejected the API key (HTTP {status})."
     if status == 404:
         return f"{name} does not offer the requested model (HTTP 404)."
     if status == 429:
         return f"{name} rate-limited the request (HTTP 429); try again shortly."
-    if isinstance(exc, TimeoutError) or "timeout" in type(exc).__name__.lower():
+    if _is_timeout(exc):
         return f"{name} did not answer in time."
     return f"{name} request failed ({type(exc).__name__}{f', HTTP {status}' if status else ''})."
 

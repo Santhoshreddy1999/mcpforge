@@ -39,7 +39,9 @@ async def introspect_mysql(dsn: str, *, database: str | None, max_tables: int) -
     query = parse_qs(parts.query)
     db = database or parts.path.lstrip("/") or None
     if not db:
-        raise IntrospectionError("A database name is required (in the DSN path or the database field).")
+        raise IntrospectionError(
+            "A database name is required (in the DSN path or the database field).", code="invalid_dsn"
+        )
     ssl = None
     if query.get("ssl", ["false"])[0].lower() in ("true", "1", "required"):
         import ssl as ssl_module

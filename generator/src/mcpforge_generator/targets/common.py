@@ -995,6 +995,7 @@ def client_configs(
             }
         )
     header = info.client_auth_header
+    quoted = shlex.quote(name)
     if mode == "local":
         cmd = " ".join(shlex.quote(a) for a in [(launch or profile.launch).command, *(launch or profile.launch).args])
         configs.append(
@@ -1002,7 +1003,7 @@ def client_configs(
                 "client": "claude-code",
                 "title": "Claude Code (command line)",
                 "format": "shell",
-                "content": f"claude mcp add --transport stdio {name} -- {cmd}\n",
+                "content": f"claude mcp add --transport stdio {quoted} -- {cmd}\n",
                 "instructions": ["Run in the project that should use the server."],
             }
         )
@@ -1011,7 +1012,7 @@ def client_configs(
                 "client": "codex",
                 "title": "Codex (command line)",
                 "format": "shell",
-                "content": f"codex mcp add {name} -- {cmd}\n",
+                "content": f"codex mcp add {quoted} -- {cmd}\n",
                 "instructions": [],
             }
         )
@@ -1023,7 +1024,7 @@ def client_configs(
                 "client": "claude-code",
                 "title": "Claude Code (command line)",
                 "format": "shell",
-                "content": f"claude mcp add --transport http {name} {target}{flag}\n",
+                "content": f"claude mcp add --transport http {quoted} {shlex.quote(target)}{flag}\n",
                 "instructions": [f"Export {info.client_key_env} first."] if header else [],
             }
         )

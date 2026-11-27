@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Any
@@ -261,7 +262,12 @@ def cmd_serve(args: argparse.Namespace) -> int:
         host=args.host,
         port=args.port,
         log_level=args.log_level,
+        log_config=None,
+        access_log=False,
+        server_header=False,
         proxy_headers=False,
+        limit_concurrency=args.limit_concurrency,
+        timeout_graceful_shutdown=30,
     )
     return EXIT_OK
 
@@ -327,9 +333,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.set_defaults(func=cmd_draft)
 
     p = sub.add_parser("serve", help="run the generator HTTP service")
-    p.add_argument("--host", default="127.0.0.1")
-    p.add_argument("--port", type=int, default=8091)
-    p.add_argument("--log-level", default="info")
+    p.add_argument("--host", default=os.environ.get("GENERATOR_HOST", "127.0.0.1"))
+    p.add_argument("--port", type=int, default=int(os.environ.get("GENERATOR_PORT", "8091")))
+    p.add_argument("--log-level", default=os.environ.get("LOG_LEVEL", "info").lower())
+    p.add_argument("--limit-concurrency", type=int, default=128, help="reject connections beyond this many (503)")
     p.set_defaults(func=cmd_serve)
     return parser
 
