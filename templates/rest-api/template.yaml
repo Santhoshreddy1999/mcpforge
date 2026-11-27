@@ -1,0 +1,6 @@
+name: REST API (weather)
+description: Wrap public REST APIs as MCP tools — geocoding, current weather, forecasts, weather history and air quality from Open-Meteo, no API key needed.
+category: api
+difficulty: starter
+order: 10
+tags: [rest, http, weather, open-meteo]

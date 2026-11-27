@@ -1,0 +1,6 @@
+name: PostgreSQL inventory
+description: Search products, check stock per warehouse, spot low stock and record stock movements in a PostgreSQL inventory database.
+category: database
+difficulty: intermediate
+order: 20
+tags: [postgres, sql, inventory, operations]

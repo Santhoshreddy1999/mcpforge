@@ -1,0 +1,505 @@
+# MySQL template: a customer-support helpdesk with customers, agents, tickets and comments.
+# Point HELPDESK_DB_DSN at your own database and adapt the statements, or start the seeded
+# development database from the generated docker-compose.dev.yml.
+apiVersion: mcpforge.dev/v1
+kind: MCPServer
+metadata:
+  name: helpdesk-mysql
+  displayName: Helpdesk (MySQL)
+  description: Search and triage support tickets, review conversations, report on workload and update tickets in a MySQL helpdesk database.
+  version: 0.1.0
+  domain: Customer support
+  tags: [mysql, helpdesk, support]
+runtime:
+  language: python
+  transports: [stdio, streamable-http]
+auth:
+  type: api_key
+integrations:
+  - id: helpdesk_db
+    type: mysql
+    name: Helpdesk database
+    description: MySQL database with customers, agents, tickets and ticket comments.
+    readOnly: false
+    statementTimeoutMs: 10000
+tools:
+  - name: search_tickets
+    title: Search tickets
+    description: >-
+      Find tickets by status, priority, assignee, customer or text in the subject and description.
+      Status "unresolved" matches open and pending tickets. Results are ordered by priority, then age.
+    input:
+      type: object
+      properties:
+        status: { type: string, enum: [unresolved, open, pending, resolved, closed], description: Ticket status; unresolved means open or pending. }
+        priority: { type: string, enum: [low, normal, high, urgent], description: Ticket priority. }
+        agent_email: { type: string, format: email, description: Only tickets assigned to this agent. }
+        customer_email: { type: string, format: email, description: Only tickets from this customer. }
+        query: { type: string, minLength: 2, maxLength: 100, description: Text the subject or description must contain (case-insensitive). }
+        unassigned_only: { type: boolean, default: false, description: Only tickets without an assigned agent. }
+        limit: { type: integer, minimum: 1, maximum: 200, default: 25, description: Maximum number of tickets. }
+    output:
+      type: array
+      items:
+        type: object
+        properties:
+          id: { type: integer }
+          subject: { type: string }
+          status: { type: string }
+          priority: { type: string }
+          channel: { type: string }
+          customer: { type: string }
+          company: { type: string }
+          agent: { type: string }
+          created_at: { type: string, format: date-time }
+          updated_at: { type: string, format: date-time }
+        required: [id, subject, status, priority, customer]
+    handler:
+      type: sql
+      integration: helpdesk_db
+      statement: |
+        SELECT t.id, t.subject, t.status, t.priority, t.channel, c.name AS customer, c.company,
+               a.name AS agent, t.created_at, t.updated_at
+        FROM tickets t
+        JOIN customers c ON c.id = t.customer_id
+        LEFT JOIN agents a ON a.id = t.agent_id
+        WHERE (:status IS NULL OR t.status = :status OR (:status = 'unresolved' AND t.status IN ('open', 'pending')))
+          AND (:priority IS NULL OR t.priority = :priority)
+          AND (:agent_email IS NULL OR a.email = :agent_email)
+          AND (:customer_email IS NULL OR c.email = :customer_email)
+          AND (:query IS NULL OR LOCATE(LOWER(:query), LOWER(t.subject)) > 0
+               OR LOCATE(LOWER(:query), LOWER(t.description)) > 0)
+          AND (NOT :unassigned_only OR t.agent_id IS NULL)
+        ORDER BY FIELD(t.priority, 'urgent', 'high', 'normal', 'low'), t.created_at
+        LIMIT :limit
+    tests:
+      - name: urgent_unresolved
+        input: { status: unresolved, priority: urgent }
+        mock: { rows: [{ id: 7, subject: Checkout fails with error 500, status: open, priority: urgent, channel: chat, customer: Lena Fischer, company: Nordlicht GmbH, agent: null, created_at: '2026-11-27T08:10:00Z', updated_at: '2026-11-27T08:10:00Z' }] }
+        expect: { result: [{ id: 7, priority: urgent }] }
+  - name: get_ticket
+    title: Get ticket
+    description: Get one ticket with its full description, customer details (company and plan), assignee and number of comments.
+    input:
+      type: object
+      properties:
+        ticket_id: { type: integer, minimum: 1, description: Ticket number. }
+      required: [ticket_id]
+    output:
+      type: object
+      properties:
+        id: { type: integer }
+        subject: { type: string }
+        description: { type: string }
+        status: { type: string }
+        priority: { type: string }
+        channel: { type: string }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+        resolved_at: { type: string, format: date-time }
+        customer_name: { type: string }
+        customer_email: { type: string }
+        company: { type: string }
+        plan: { type: string }
+        agent_name: { type: string }
+        agent_email: { type: string }
+        comment_count: { type: integer }
+      required: [id, subject, description, status, priority, customer_email]
+    handler:
+      type: sql
+      integration: helpdesk_db
+      mode: one
+      statement: |
+        SELECT t.id, t.subject, t.description, t.status, t.priority, t.channel,
+               t.created_at, t.updated_at, t.resolved_at,
+               c.name AS customer_name, c.email AS customer_email, c.company, c.plan,
+               a.name AS agent_name, a.email AS agent_email,
+               (SELECT COUNT(*) FROM ticket_comments tc WHERE tc.ticket_id = t.id) AS comment_count
+        FROM tickets t
+        JOIN customers c ON c.id = t.customer_id
+        LEFT JOIN agents a ON a.id = t.agent_id
+        WHERE t.id = :ticket_id
+  - name: list_ticket_comments
+    title: List ticket comments
+    description: The conversation on a ticket in chronological order. Internal notes are only visible to agents and are included by default.
+    input:
+      type: object
+      properties:
+        ticket_id: { type: integer, minimum: 1, description: Ticket number. }
+        include_internal: { type: boolean, default: true, description: Include internal agent notes. }
+      required: [ticket_id]
+    output:
+      type: array
+      items:
+        type: object
+        properties:
+          id: { type: integer }
+          author_type: { type: string, enum: [customer, agent] }
+          author_name: { type: string }
+          body: { type: string }
+          internal: { type: boolean }
+          created_at: { type: string, format: date-time }
+        required: [id, author_type, author_name, body, internal, created_at]
+    handler:
+      type: sql
+      integration: helpdesk_db
+      statement: |
+        SELECT id, author_type, author_name, body, internal, created_at
+        FROM ticket_comments
+        WHERE ticket_id = :ticket_id AND (:include_internal OR NOT internal)
+        ORDER BY created_at, id
+      maxRows: 500
+  - name: find_customers
+    title: Find customers
+    description: Look up customers by a fragment of their name, email address or company, with their plan and number of unresolved tickets.
+    input:
+      type: object
+      properties:
+        query: { type: string, minLength: 2, maxLength: 100, description: 'Text the name, email or company must contain.' }
+        limit: { type: integer, minimum: 1, maximum: 100, default: 20, description: Maximum number of customers. }
+      required: [query]
+    output:
+      type: array
+      items:
+        type: object
+        properties:
+          name: { type: string }
+          email: { type: string }
+          company: { type: string }
+          plan: { type: string }
+          unresolved_tickets: { type: integer }
+        required: [name, email, plan, unresolved_tickets]
+    handler:
+      type: sql
+      integration: helpdesk_db
+      statement: |
+        SELECT c.name, c.email, c.company, c.plan,
+               COUNT(CASE WHEN t.status IN ('open', 'pending') THEN 1 END) AS unresolved_tickets
+        FROM customers c
+        LEFT JOIN tickets t ON t.customer_id = c.id
+        WHERE LOCATE(LOWER(:query), LOWER(c.name)) > 0
+           OR LOCATE(LOWER(:query), LOWER(c.email)) > 0
+           OR LOCATE(LOWER(:query), LOWER(COALESCE(c.company, ''))) > 0
+        GROUP BY c.id
+        ORDER BY c.name
+        LIMIT :limit
+  - name: ticket_stats
+    title: Ticket statistics
+    description: Ticket counts by status and priority for tickets created in the last N days, with the average time to resolution in hours.
+    input:
+      type: object
+      properties:
+        days: { type: integer, minimum: 1, maximum: 365, default: 30, description: Look-back window in days. }
+    output:
+      type: array
+      items:
+        type: object
+        properties:
+          status: { type: string }
+          priority: { type: string }
+          tickets: { type: integer }
+          avg_resolution_hours: { type: number }
+        required: [status, priority, tickets]
+    handler:
+      type: sql
+      integration: helpdesk_db
+      statement: |
+        SELECT status, priority, COUNT(*) AS tickets,
+               ROUND(AVG(TIMESTAMPDIFF(MINUTE, created_at, resolved_at)) / 60, 1) AS avg_resolution_hours
+        FROM tickets
+        WHERE created_at >= UTC_TIMESTAMP() - INTERVAL :days DAY
+        GROUP BY status, priority
+        ORDER BY FIELD(status, 'open', 'pending', 'resolved', 'closed'), FIELD(priority, 'urgent', 'high', 'normal', 'low')
+  - name: agent_workload
+    title: Agent workload
+    description: Open, pending and high-priority ticket counts for each active agent, with the creation time of their oldest unresolved ticket.
+    input:
+      type: object
+      properties:
+        team: { type: string, maxLength: 60, description: 'Only agents in this team, for example "Billing".' }
+    output:
+      type: array
+      items:
+        type: object
+        properties:
+          name: { type: string }
+          email: { type: string }
+          team: { type: string }
+          open_tickets: { type: integer }
+          pending_tickets: { type: integer }
+          high_priority_tickets: { type: integer }
+          oldest_unresolved: { type: string, format: date-time }
+        required: [name, email, team, open_tickets, pending_tickets, high_priority_tickets]
+    handler:
+      type: sql
+      integration: helpdesk_db
+      statement: |
+        SELECT a.name, a.email, a.team,
+               COUNT(CASE WHEN t.status = 'open' THEN 1 END) AS open_tickets,
+               COUNT(CASE WHEN t.status = 'pending' THEN 1 END) AS pending_tickets,
+               COUNT(CASE WHEN t.status IN ('open', 'pending') AND t.priority IN ('high', 'urgent') THEN 1 END) AS high_priority_tickets,
+               MIN(CASE WHEN t.status IN ('open', 'pending') THEN t.created_at END) AS oldest_unresolved
+        FROM agents a
+        LEFT JOIN tickets t ON t.agent_id = a.id
+        WHERE a.active AND (:team IS NULL OR a.team = :team)
+        GROUP BY a.id
+        ORDER BY open_tickets + pending_tickets DESC, a.name
+  - name: create_ticket
+    title: Create ticket
+    description: >-
+      Open a new ticket for an existing customer, identified by email address. Returns the new ticket
+      number as last_insert_id. Fails if no customer has that email address.
+    operation: write
+    approval: { status: pending, note: Inserts one ticket. }
+    input:
+      type: object
+      properties:
+        customer_email: { type: string, format: email, description: Email address of an existing customer. }
+        subject: { type: string, minLength: 5, maxLength: 200, description: Short summary of the problem. }
+        description: { type: string, minLength: 10, maxLength: 10000, description: Full description of the problem. }
+        priority: { type: string, enum: [low, normal, high, urgent], default: normal, description: Ticket priority. }
+        channel: { type: string, enum: [email, chat, phone, web], default: web, description: Where the request came in. }
+      required: [customer_email, subject, description]
+    output:
+      type: object
+      properties:
+        rowcount: { type: integer }
+        last_insert_id: { type: integer, description: The new ticket number. }
+      required: [rowcount]
+    handler:
+      type: sql
+      integration: helpdesk_db
+      mode: execute
+      requireMatch: true
+      statement: |
+        INSERT INTO tickets (customer_id, subject, description, priority, channel)
+        SELECT id, :subject, :description, :priority, :channel FROM customers WHERE email = :customer_email
+    access: { scopes: [helpdesk:write] }
+  - name: add_comment
+    title: Add comment
+    description: >-
+      Add a reply or an internal note to a ticket as an agent. Replies are visible to the customer;
+      internal notes are not. Fails if the ticket does not exist.
+    operation: write
+    approval: { status: pending, note: Inserts one comment. }
+    input:
+      type: object
+      properties:
+        ticket_id: { type: integer, minimum: 1, description: Ticket number. }
+        author_name: { type: string, minLength: 2, maxLength: 120, description: Name of the agent writing the comment. }
+        body: { type: string, minLength: 1, maxLength: 20000, description: Comment text. }
+        internal: { type: boolean, default: false, description: Internal note instead of a customer-visible reply. }
+      required: [ticket_id, author_name, body]
+    output:
+      type: object
+      properties:
+        rowcount: { type: integer }
+        last_insert_id: { type: integer, description: The new comment id. }
+      required: [rowcount]
+    handler:
+      type: sql
+      integration: helpdesk_db
+      mode: execute
+      requireMatch: true
+      statement: |
+        INSERT INTO ticket_comments (ticket_id, author_type, author_name, body, internal)
+        SELECT id, 'agent', :author_name, :body, :internal FROM tickets WHERE id = :ticket_id
+    access: { scopes: [helpdesk:write] }
+  - name: update_ticket_status
+    title: Update ticket status
+    description: >-
+      Move a ticket to open, pending, resolved or closed. Resolving or closing records the resolution
+      time; reopening clears it. Fails if the ticket does not exist.
+    operation: write
+    approval: { status: pending, note: Updates the status of one ticket. }
+    annotations: { idempotentHint: true }
+    input:
+      type: object
+      properties:
+        ticket_id: { type: integer, minimum: 1, description: Ticket number. }
+        status: { type: string, enum: [open, pending, resolved, closed], description: New status. }
+      required: [ticket_id, status]
+    output:
+      type: object
+      properties:
+        rowcount: { type: integer }
+      required: [rowcount]
+    handler:
+      type: sql
+      integration: helpdesk_db
+      mode: execute
+      requireMatch: true
+      statement: |
+        UPDATE tickets
+        SET status = :status,
+            resolved_at = CASE WHEN :status IN ('resolved', 'closed') THEN COALESCE(resolved_at, UTC_TIMESTAMP()) END
+        WHERE id = :ticket_id
+    access: { scopes: [helpdesk:write] }
+  - name: assign_ticket
+    title: Assign ticket
+    description: Assign a ticket to an active agent, identified by email address. Fails if the ticket or an active agent with that email does not exist.
+    operation: write
+    approval: { status: pending, note: Changes the assignee of one ticket. }
+    annotations: { idempotentHint: true }
+    input:
+      type: object
+      properties:
+        ticket_id: { type: integer, minimum: 1, description: Ticket number. }
+        agent_email: { type: string, format: email, description: Email address of an active agent (see the helpdesk://agents resource). }
+      required: [ticket_id, agent_email]
+    output:
+      type: object
+      properties:
+        rowcount: { type: integer }
+      required: [rowcount]
+    handler:
+      type: sql
+      integration: helpdesk_db
+      mode: execute
+      requireMatch: true
+      statement: |
+        UPDATE tickets t
+        JOIN agents a ON a.email = :agent_email AND a.active
+        SET t.agent_id = a.id
+        WHERE t.id = :ticket_id
+    access: { scopes: [helpdesk:write] }
+resources:
+  - uri: helpdesk://agents
+    name: agents
+    title: Agents
+    description: Active support agents with their email address and team.
+    handler:
+      type: sql
+      integration: helpdesk_db
+      statement: SELECT name, email, team FROM agents WHERE active ORDER BY team, name
+  - uri: helpdesk://tickets/{ticket_id}
+    name: ticket
+    title: Ticket
+    description: A ticket with its customer and the customer-visible conversation.
+    parameterTypes: { ticket_id: integer }
+    handler:
+      type: sql
+      integration: helpdesk_db
+      mode: one
+      statement: |
+        SELECT t.id, t.subject, t.status, t.priority, t.description, c.name AS customer, c.email,
+               (SELECT JSON_ARRAYAGG(JSON_OBJECT('author', tc.author_name, 'at', DATE_FORMAT(tc.created_at, '%Y-%m-%dT%H:%i:%sZ'), 'body', tc.body))
+                FROM ticket_comments tc WHERE tc.ticket_id = t.id AND NOT tc.internal) AS conversation
+        FROM tickets t
+        JOIN customers c ON c.id = t.customer_id
+        WHERE t.id = :ticket_id
+prompts:
+  - name: triage_queue
+    title: Triage the queue
+    description: Review unassigned open tickets and propose a priority and an assignee for each.
+    arguments:
+      - { name: team, description: Only propose agents from this team, default: all teams }
+    messages:
+      - role: user
+        content: |
+          Triage the helpdesk queue. Propose agents from: {{team}}.
+          1. Call search_tickets with status "open" and unassigned_only true.
+          2. Call agent_workload to see who has capacity.
+          3. For each ticket, read it with get_ticket and propose a priority (urgent only for outages
+             or data loss, high for blocked customers on paid plans) and the agent with the lightest load.
+          Present the proposals as a table and wait for my confirmation before calling assign_ticket.
+  - name: draft_reply
+    title: Draft a reply
+    description: Draft a customer-facing reply to a ticket based on its full history.
+    arguments:
+      - { name: ticket_id, description: Ticket number, required: true }
+      - { name: tone, description: 'Tone of voice, for example "friendly" or "formal"', default: friendly }
+    messages:
+      - role: user
+        content: |
+          Draft a reply to ticket {{ticket_id}} in a {{tone}} tone.
+          Read the ticket with get_ticket and the conversation with list_ticket_comments, including
+          internal notes for context, but never quote internal notes to the customer.
+          Address the customer by name, answer every open question and state the next step.
+          Show me the draft; only call add_comment after I approve it.
+devFixtures:
+  sql:
+    helpdesk_db: |
+      CREATE TABLE customers (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        name VARCHAR(120) NOT NULL,
+        email VARCHAR(200) NOT NULL UNIQUE,
+        company VARCHAR(120) NULL,
+        plan ENUM('free', 'pro', 'enterprise') NOT NULL DEFAULT 'free',
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+      );
+      CREATE TABLE agents (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        name VARCHAR(120) NOT NULL,
+        email VARCHAR(200) NOT NULL UNIQUE,
+        team VARCHAR(60) NOT NULL,
+        active BOOLEAN NOT NULL DEFAULT TRUE
+      );
+      CREATE TABLE tickets (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        customer_id INT NOT NULL,
+        agent_id INT NULL,
+        subject VARCHAR(200) NOT NULL,
+        description TEXT NOT NULL,
+        status ENUM('open', 'pending', 'resolved', 'closed') NOT NULL DEFAULT 'open',
+        priority ENUM('low', 'normal', 'high', 'urgent') NOT NULL DEFAULT 'normal',
+        channel ENUM('email', 'chat', 'phone', 'web') NOT NULL DEFAULT 'web',
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+        resolved_at DATETIME NULL,
+        CONSTRAINT fk_tickets_customer FOREIGN KEY (customer_id) REFERENCES customers(id),
+        CONSTRAINT fk_tickets_agent FOREIGN KEY (agent_id) REFERENCES agents(id),
+        INDEX idx_tickets_status_priority (status, priority),
+        INDEX idx_tickets_agent_status (agent_id, status)
+      );
+      CREATE TABLE ticket_comments (
+        id INT AUTO_INCREMENT PRIMARY KEY,
+        ticket_id INT NOT NULL,
+        author_type ENUM('customer', 'agent') NOT NULL,
+        author_name VARCHAR(120) NOT NULL,
+        body TEXT NOT NULL,
+        internal BOOLEAN NOT NULL DEFAULT FALSE,
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        CONSTRAINT fk_comments_ticket FOREIGN KEY (ticket_id) REFERENCES tickets(id),
+        INDEX idx_comments_ticket (ticket_id, created_at)
+      );
+
+      INSERT INTO agents (name, email, team, active) VALUES
+        ('Mara Jensen', 'mara@support.example', 'Technical', TRUE),
+        ('Tobias Klein', 'tobias@support.example', 'Technical', TRUE),
+        ('Priya Raman', 'priya@support.example', 'Billing', TRUE),
+        ('Jonas Weber', 'jonas@support.example', 'Billing', FALSE);
+      INSERT INTO customers (name, email, company, plan, created_at) VALUES
+        ('Lena Fischer', 'lena@nordlicht.example', 'Nordlicht GmbH', 'enterprise', UTC_TIMESTAMP() - INTERVAL 400 DAY),
+        ('Omar Haddad', 'omar@brightpath.example', 'Brightpath Ltd', 'pro', UTC_TIMESTAMP() - INTERVAL 220 DAY),
+        ('Sofia Rossi', 'sofia.rossi@example.com', NULL, 'free', UTC_TIMESTAMP() - INTERVAL 35 DAY),
+        ('Daniel Kim', 'daniel@kimworks.example', 'Kimworks', 'pro', UTC_TIMESTAMP() - INTERVAL 150 DAY),
+        ('Amelie Laurent', 'amelie@atelier-laurent.example', 'Atelier Laurent', 'pro', UTC_TIMESTAMP() - INTERVAL 90 DAY),
+        ('Ben Carter', 'ben.carter@example.com', NULL, 'free', UTC_TIMESTAMP() - INTERVAL 12 DAY),
+        ('Hiroshi Tanaka', 'hiroshi@sakura-logistics.example', 'Sakura Logistics', 'enterprise', UTC_TIMESTAMP() - INTERVAL 600 DAY);
+      INSERT INTO tickets (customer_id, agent_id, subject, description, status, priority, channel, created_at, updated_at, resolved_at) VALUES
+        (1, NULL, 'Checkout fails with error 500', 'Since this morning every checkout in our shop ends with an error 500. Customers cannot pay.', 'open', 'urgent', 'chat', UTC_TIMESTAMP() - INTERVAL 3 HOUR, UTC_TIMESTAMP() - INTERVAL 3 HOUR, NULL),
+        (2, 1, 'Webhook deliveries delayed', 'Order webhooks arrive 20 to 30 minutes late since Tuesday.', 'open', 'high', 'email', UTC_TIMESTAMP() - INTERVAL 2 DAY, UTC_TIMESTAMP() - INTERVAL 1 DAY, NULL),
+        (3, NULL, 'How do I export my data?', 'I would like to download all my invoices as CSV. Where can I find that?', 'open', 'low', 'web', UTC_TIMESTAMP() - INTERVAL 20 HOUR, UTC_TIMESTAMP() - INTERVAL 20 HOUR, NULL),
+        (4, 3, 'Charged twice for November', 'Our credit card was charged twice for the November subscription.', 'pending', 'high', 'email', UTC_TIMESTAMP() - INTERVAL 4 DAY, UTC_TIMESTAMP() - INTERVAL 2 DAY, NULL),
+        (5, 2, 'SSO login loops back to the sign-in page', 'After signing in with Google we are redirected to the sign-in page again.', 'open', 'normal', 'web', UTC_TIMESTAMP() - INTERVAL 6 DAY, UTC_TIMESTAMP() - INTERVAL 5 DAY, NULL),
+        (7, 1, 'API rate limit too low for nightly sync', 'Our nightly sync hits HTTP 429 after about 5,000 requests. Can the limit be raised?', 'pending', 'normal', 'email', UTC_TIMESTAMP() - INTERVAL 9 DAY, UTC_TIMESTAMP() - INTERVAL 3 DAY, NULL),
+        (6, NULL, 'Cannot verify my email address', 'The verification link says it has expired, even when I click it right away.', 'open', 'normal', 'web', UTC_TIMESTAMP() - INTERVAL 1 DAY, UTC_TIMESTAMP() - INTERVAL 1 DAY, NULL),
+        (1, 2, 'Add a second admin user', 'Please give admin rights to our new IT lead, Jan Petersen.', 'resolved', 'low', 'email', UTC_TIMESTAMP() - INTERVAL 12 DAY, UTC_TIMESTAMP() - INTERVAL 11 DAY, UTC_TIMESTAMP() - INTERVAL 11 DAY),
+        (2, 3, 'Invoice address change', 'We moved offices; invoices should go to 12 Harbour Street, Leeds.', 'closed', 'normal', 'email', UTC_TIMESTAMP() - INTERVAL 25 DAY, UTC_TIMESTAMP() - INTERVAL 23 DAY, UTC_TIMESTAMP() - INTERVAL 24 DAY),
+        (4, 2, 'CSV import skips rows with umlauts', 'Rows containing characters like ä or ü are silently skipped during import.', 'resolved', 'high', 'chat', UTC_TIMESTAMP() - INTERVAL 18 DAY, UTC_TIMESTAMP() - INTERVAL 16 DAY, UTC_TIMESTAMP() - INTERVAL 16 DAY),
+        (7, 1, 'Dashboard slow for large accounts', 'The analytics dashboard takes over 30 seconds to load for our 2 million orders.', 'resolved', 'normal', 'phone', UTC_TIMESTAMP() - INTERVAL 40 DAY, UTC_TIMESTAMP() - INTERVAL 33 DAY, UTC_TIMESTAMP() - INTERVAL 34 DAY),
+        (5, 3, 'Upgrade to the annual plan', 'We would like to switch to annual billing. Is there a discount?', 'closed', 'low', 'email', UTC_TIMESTAMP() - INTERVAL 50 DAY, UTC_TIMESTAMP() - INTERVAL 49 DAY, UTC_TIMESTAMP() - INTERVAL 49 DAY);
+      INSERT INTO ticket_comments (ticket_id, author_type, author_name, body, internal, created_at) VALUES
+        (1, 'customer', 'Lena Fischer', 'This is costing us sales every minute. Please call me on +49 30 1234567.', FALSE, UTC_TIMESTAMP() - INTERVAL 150 MINUTE),
+        (2, 'agent', 'Mara Jensen', 'Thanks for the report. We are looking into the delivery queue and will update you today.', FALSE, UTC_TIMESTAMP() - INTERVAL 40 HOUR),
+        (2, 'agent', 'Mara Jensen', 'Queue lag correlates with the worker deploy on Tuesday. Asked platform team to check autoscaling.', TRUE, UTC_TIMESTAMP() - INTERVAL 30 HOUR),
+        (2, 'customer', 'Omar Haddad', 'Still seeing delays of around 25 minutes this morning.', FALSE, UTC_TIMESTAMP() - INTERVAL 24 HOUR),
+        (4, 'agent', 'Priya Raman', 'I can see the duplicate charge and have started a refund. It takes 3 to 5 business days.', FALSE, UTC_TIMESTAMP() - INTERVAL 3 DAY),
+        (4, 'agent', 'Priya Raman', 'Duplicate caused by a payment provider retry. Refund ID R-88213.', TRUE, UTC_TIMESTAMP() - INTERVAL 3 DAY),
+        (4, 'customer', 'Daniel Kim', 'Thanks. Can you send a corrected invoice as well?', FALSE, UTC_TIMESTAMP() - INTERVAL 2 DAY),
+        (5, 'agent', 'Tobias Klein', 'Could you tell us which browser you use and whether third-party cookies are blocked?', FALSE, UTC_TIMESTAMP() - INTERVAL 5 DAY),
+        (6, 'agent', 'Mara Jensen', 'Enterprise plans can go up to 20,000 requests per night. I asked sales to confirm the contract terms.', FALSE, UTC_TIMESTAMP() - INTERVAL 8 DAY),
+        (6, 'agent', 'Mara Jensen', 'Waiting for sales (contact: Ines). Follow up on Friday.', TRUE, UTC_TIMESTAMP() - INTERVAL 3 DAY),
+        (8, 'agent', 'Tobias Klein', 'Done: Jan Petersen now has admin rights.', FALSE, UTC_TIMESTAMP() - INTERVAL 11 DAY),
+        (10, 'agent', 'Tobias Klein', 'Fixed in release 4.12: the importer now reads files as UTF-8 by default.', FALSE, UTC_TIMESTAMP() - INTERVAL 16 DAY);

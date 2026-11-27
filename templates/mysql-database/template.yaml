@@ -1,0 +1,6 @@
+name: MySQL helpdesk
+description: Search and triage support tickets, read conversations, report on agent workload and update tickets in a MySQL helpdesk database.
+category: database
+difficulty: intermediate
+order: 30
+tags: [mysql, sql, helpdesk, support]

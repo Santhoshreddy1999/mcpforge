@@ -1,0 +1,464 @@
+# PostgreSQL template: an inventory database with products, warehouses, stock levels and an
+# append-only stock movement ledger. Point INVENTORY_DB_DSN at your own database and adapt the
+# statements, or start the seeded development database from the generated docker-compose.dev.yml.
+apiVersion: mcpforge.dev/v1
+kind: MCPServer
+metadata:
+  name: inventory-postgres
+  displayName: Inventory (PostgreSQL)
+  description: Search products, check stock per warehouse, find low stock and record stock movements in a PostgreSQL inventory database.
+  version: 0.1.0
+  domain: Inventory management
+  tags: [postgres, inventory, operations]
+runtime:
+  language: python
+  transports: [stdio, streamable-http]
+auth:
+  type: api_key
+integrations:
+  - id: inventory_db
+    type: postgres
+    name: Inventory database
+    description: PostgreSQL database with products, warehouses, stock levels and stock movements.
+    readOnly: false
+    statementTimeoutMs: 10000
+tools:
+  - name: search_products
+    title: Search products
+    description: >-
+      Search the product catalogue by a fragment of the product name or SKU and an optional category.
+      Returns active products by default, each with its total quantity across all warehouses.
+    input:
+      type: object
+      properties:
+        query: { type: string, minLength: 1, maxLength: 100, description: Text the product name or SKU must contain (case-insensitive). }
+        category: { type: string, maxLength: 60, description: 'Exact category, for example "Power tools" or "Fasteners".' }
+        include_inactive: { type: boolean, default: false, description: Also return discontinued products. }
+        limit: { type: integer, minimum: 1, maximum: 200, default: 50, description: Maximum number of products to return. }
+    output:
+      type: array
+      items:
+        type: object
+        properties:
+          sku: { type: string }
+          name: { type: string }
+          category: { type: string }
+          unit_price: { type: number }
+          reorder_level: { type: integer }
+          total_quantity: { type: integer }
+          active: { type: boolean }
+        required: [sku, name, total_quantity]
+    handler:
+      type: sql
+      integration: inventory_db
+      statement: |
+        SELECT p.sku, p.name, p.category, p.unit_price::float AS unit_price, p.reorder_level,
+               COALESCE(SUM(s.quantity), 0)::int AS total_quantity, p.active
+        FROM products p
+        LEFT JOIN stock_levels s ON s.product_id = p.id
+        WHERE (CAST(:query AS TEXT) IS NULL
+               OR strpos(lower(p.name), lower(CAST(:query AS TEXT))) > 0
+               OR strpos(lower(p.sku), lower(CAST(:query AS TEXT))) > 0)
+          AND (CAST(:category AS TEXT) IS NULL OR p.category = CAST(:category AS TEXT))
+          AND (p.active OR CAST(:include_inactive AS BOOLEAN))
+        GROUP BY p.id
+        ORDER BY p.name
+        LIMIT :limit
+      maxRows: 200
+    tests:
+      - name: finds_drills
+        input: { query: drill }
+        mock: { rows: [{ sku: PT-DRL-18V, name: Cordless drill 18V, category: Power tools, unit_price: 129.0, reorder_level: 10, total_quantity: 42, active: true }] }
+        expect: { result: [{ sku: PT-DRL-18V, total_quantity: 42 }] }
+  - name: get_product
+    title: Get product
+    description: Get one product by SKU with its price, reorder level, total stock and the quantity held in each warehouse.
+    input:
+      type: object
+      properties:
+        sku: { type: string, pattern: '^[A-Z0-9][A-Z0-9-]{2,31}$', description: 'Product SKU, for example PT-DRL-18V.' }
+      required: [sku]
+    output:
+      type: object
+      properties:
+        sku: { type: string }
+        name: { type: string }
+        category: { type: string }
+        unit_price: { type: number }
+        reorder_level: { type: integer }
+        active: { type: boolean }
+        total_quantity: { type: integer }
+        warehouses:
+          type: array
+          items:
+            type: object
+            properties:
+              code: { type: string }
+              name: { type: string }
+              quantity: { type: integer }
+            required: [code, quantity]
+      required: [sku, name, total_quantity, warehouses]
+    handler:
+      type: sql
+      integration: inventory_db
+      mode: one
+      statement: |
+        SELECT p.sku, p.name, p.category, p.unit_price::float AS unit_price, p.reorder_level, p.active,
+               COALESCE(SUM(s.quantity), 0)::int AS total_quantity,
+               COALESCE(json_agg(json_build_object('code', w.code, 'name', w.name, 'quantity', s.quantity)
+                                 ORDER BY w.code) FILTER (WHERE w.id IS NOT NULL), '[]'::json) AS warehouses
+        FROM products p
+        LEFT JOIN stock_levels s ON s.product_id = p.id
+        LEFT JOIN warehouses w ON w.id = s.warehouse_id
+        WHERE p.sku = :sku
+        GROUP BY p.id
+  - name: list_low_stock
+    title: List low stock
+    description: >-
+      List active products whose stock is at or below their reorder level, with the shortfall. Pass a
+      warehouse code to count only the stock held in that warehouse.
+    input:
+      type: object
+      properties:
+        warehouse_code: { type: string, pattern: '^[A-Z0-9-]{2,12}$', description: 'Warehouse code from the warehouses resource, for example BER-1.' }
+    output:
+      type: array
+      items:
+        type: object
+        properties:
+          sku: { type: string }
+          name: { type: string }
+          reorder_level: { type: integer }
+          quantity: { type: integer }
+          shortfall: { type: integer }
+        required: [sku, name, quantity, shortfall]
+    handler:
+      type: sql
+      integration: inventory_db
+      statement: |
+        SELECT p.sku, p.name, p.reorder_level, COALESCE(SUM(s.quantity), 0)::int AS quantity,
+               (p.reorder_level - COALESCE(SUM(s.quantity), 0))::int AS shortfall
+        FROM products p
+        LEFT JOIN stock_levels s ON s.product_id = p.id
+          AND (CAST(:warehouse_code AS TEXT) IS NULL
+               OR s.warehouse_id = (SELECT id FROM warehouses WHERE code = CAST(:warehouse_code AS TEXT)))
+        WHERE p.active
+        GROUP BY p.id
+        HAVING COALESCE(SUM(s.quantity), 0) <= p.reorder_level
+        ORDER BY shortfall DESC, p.sku
+  - name: stock_by_warehouse
+    title: Stock by warehouse
+    description: Summarise each warehouse's stock (distinct products in stock, units and stock value at list price), optionally for one category.
+    input:
+      type: object
+      properties:
+        category: { type: string, maxLength: 60, description: Only count products in this category. }
+    output:
+      type: array
+      items:
+        type: object
+        properties:
+          code: { type: string }
+          name: { type: string }
+          city: { type: string }
+          products_in_stock: { type: integer }
+          units: { type: integer }
+          stock_value: { type: number }
+        required: [code, units, stock_value]
+    handler:
+      type: sql
+      integration: inventory_db
+      statement: |
+        SELECT w.code, w.name, w.city,
+               COUNT(DISTINCT p.id) FILTER (WHERE s.quantity > 0)::int AS products_in_stock,
+               COALESCE(SUM(s.quantity), 0)::int AS units,
+               COALESCE(SUM(s.quantity * p.unit_price), 0)::float AS stock_value
+        FROM warehouses w
+        LEFT JOIN stock_levels s ON s.warehouse_id = w.id
+        LEFT JOIN products p ON p.id = s.product_id
+          AND (CAST(:category AS TEXT) IS NULL OR p.category = CAST(:category AS TEXT))
+        WHERE CAST(:category AS TEXT) IS NULL OR p.id IS NOT NULL OR s.product_id IS NULL
+        GROUP BY w.id
+        ORDER BY w.code
+  - name: movement_history
+    title: Movement history
+    description: List the stock movements of a product, newest first, optionally limited to one warehouse and a date range.
+    input:
+      type: object
+      properties:
+        sku: { type: string, pattern: '^[A-Z0-9][A-Z0-9-]{2,31}$', description: Product SKU. }
+        warehouse_code: { type: string, pattern: '^[A-Z0-9-]{2,12}$', description: Only movements in this warehouse. }
+        since: { type: string, format: date, description: Only movements on or after this date. }
+        until: { type: string, format: date, description: Only movements on or before this date. }
+        limit: { type: integer, minimum: 1, maximum: 500, default: 50, description: Maximum number of movements to return. }
+      required: [sku]
+    output:
+      type: array
+      items:
+        type: object
+        properties:
+          id: { type: integer }
+          created_at: { type: string, format: date-time }
+          warehouse_code: { type: string }
+          quantity: { type: integer }
+          reason: { type: string, enum: [receipt, shipment, return, adjustment] }
+          reference: { type: string }
+        required: [id, created_at, warehouse_code, quantity, reason]
+    handler:
+      type: sql
+      integration: inventory_db
+      statement: |
+        SELECT m.id, m.created_at, w.code AS warehouse_code, m.quantity, m.reason, m.reference
+        FROM stock_movements m
+        JOIN products p ON p.id = m.product_id
+        JOIN warehouses w ON w.id = m.warehouse_id
+        WHERE p.sku = :sku
+          AND (CAST(:warehouse_code AS TEXT) IS NULL OR w.code = CAST(:warehouse_code AS TEXT))
+          AND (CAST(:since AS DATE) IS NULL OR m.created_at >= CAST(:since AS DATE))
+          AND (CAST(:until AS DATE) IS NULL OR m.created_at < CAST(:until AS DATE) + 1)
+        ORDER BY m.created_at DESC, m.id DESC
+        LIMIT :limit
+      maxRows: 500
+  - name: record_stock_movement
+    title: Record stock movement
+    description: >-
+      Record goods received, shipped, returned or a manual adjustment for a product in a warehouse and
+      update its stock level in the same statement. Positive quantities add stock and negative
+      quantities remove it; the stock level can never drop below zero.
+    operation: write
+    approval: { status: pending, note: Inserts one stock movement and updates one stock level atomically. }
+    input:
+      type: object
+      properties:
+        sku: { type: string, pattern: '^[A-Z0-9][A-Z0-9-]{2,31}$', description: Product SKU. }
+        warehouse_code: { type: string, pattern: '^[A-Z0-9-]{2,12}$', description: Warehouse code. }
+        quantity: { type: integer, minimum: -100000, maximum: 100000, description: Units added (positive) or removed (negative); zero is rejected. }
+        reason: { type: string, enum: [receipt, shipment, return, adjustment], description: Why the stock changed. }
+        reference: { type: string, maxLength: 80, description: 'Purchase order, shipment or ticket number.' }
+      required: [sku, warehouse_code, quantity, reason]
+    output:
+      type: object
+      properties:
+        movement_id: { type: integer }
+        sku: { type: string }
+        warehouse_code: { type: string }
+        quantity: { type: integer }
+        new_quantity: { type: integer }
+        created_at: { type: string, format: date-time }
+      required: [movement_id, new_quantity]
+    handler:
+      type: sql
+      integration: inventory_db
+      mode: one
+      statement: |
+        WITH target AS (
+          SELECT p.id AS product_id, w.id AS warehouse_id
+          FROM products p, warehouses w
+          WHERE p.sku = :sku AND w.code = :warehouse_code
+        ), level AS (
+          INSERT INTO stock_levels (product_id, warehouse_id, quantity)
+          SELECT product_id, warehouse_id, CAST(:quantity AS INTEGER) FROM target
+          ON CONFLICT (product_id, warehouse_id)
+          DO UPDATE SET quantity = stock_levels.quantity + EXCLUDED.quantity, updated_at = now()
+          RETURNING product_id, warehouse_id, quantity
+        ), movement AS (
+          INSERT INTO stock_movements (product_id, warehouse_id, quantity, reason, reference)
+          SELECT product_id, warehouse_id, CAST(:quantity AS INTEGER), CAST(:reason AS TEXT), CAST(:reference AS TEXT)
+          FROM level
+          RETURNING id, created_at
+        )
+        SELECT movement.id AS movement_id, CAST(:sku AS TEXT) AS sku, CAST(:warehouse_code AS TEXT) AS warehouse_code,
+               CAST(:quantity AS INTEGER) AS quantity, level.quantity AS new_quantity, movement.created_at
+        FROM movement, level
+    access: { scopes: [inventory:write] }
+    tests:
+      - name: receives_goods
+        input: { sku: PT-DRL-18V, warehouse_code: BER-1, quantity: 25, reason: receipt, reference: PO-2041 }
+        mock: { rows: [{ movement_id: 31, sku: PT-DRL-18V, warehouse_code: BER-1, quantity: 25, new_quantity: 49, created_at: '2026-11-27T09:30:00Z' }] }
+        expect: { movement_id: 31, new_quantity: 49 }
+  - name: set_reorder_level
+    title: Set reorder level
+    description: Change a product's reorder level, the total quantity at or below which it is reported by list_low_stock.
+    operation: write
+    approval: { status: pending, note: Updates one column of one product. }
+    annotations: { idempotentHint: true }
+    input:
+      type: object
+      properties:
+        sku: { type: string, pattern: '^[A-Z0-9][A-Z0-9-]{2,31}$', description: Product SKU. }
+        reorder_level: { type: integer, minimum: 0, maximum: 1000000, description: New reorder level in units. }
+      required: [sku, reorder_level]
+    output:
+      type: object
+      properties:
+        sku: { type: string }
+        name: { type: string }
+        reorder_level: { type: integer }
+      required: [sku, reorder_level]
+    handler:
+      type: sql
+      integration: inventory_db
+      mode: one
+      statement: |
+        UPDATE products SET reorder_level = :reorder_level, updated_at = now()
+        WHERE sku = :sku
+        RETURNING sku, name, reorder_level
+    access: { scopes: [inventory:write] }
+resources:
+  - uri: inventory://warehouses
+    name: warehouses
+    title: Warehouses
+    description: All warehouses with their code, name and city. Use the codes as warehouse_code arguments.
+    handler:
+      type: sql
+      integration: inventory_db
+      statement: SELECT code, name, city FROM warehouses ORDER BY code
+  - uri: inventory://products/{sku}
+    name: product_card
+    title: Product card
+    description: One product with its price, reorder level and stock per warehouse, addressed by SKU.
+    handler:
+      type: sql
+      integration: inventory_db
+      mode: one
+      statement: |
+        SELECT p.sku, p.name, p.category, p.unit_price::float AS unit_price, p.reorder_level, p.active,
+               COALESCE(json_agg(json_build_object('warehouse', w.code, 'quantity', s.quantity)
+                                 ORDER BY w.code) FILTER (WHERE w.id IS NOT NULL), '[]'::json) AS stock
+        FROM products p
+        LEFT JOIN stock_levels s ON s.product_id = p.id
+        LEFT JOIN warehouses w ON w.id = s.warehouse_id
+        WHERE p.sku = :sku
+        GROUP BY p.id
+  - uri: inventory://categories
+    name: categories
+    title: Product categories
+    description: Product categories with the number of active products in each.
+    handler:
+      type: sql
+      integration: inventory_db
+      statement: |
+        SELECT category, COUNT(*)::int AS products FROM products WHERE active GROUP BY category ORDER BY category
+prompts:
+  - name: restock_plan
+    title: Restock plan
+    description: Draft purchase orders for products that are at or below their reorder level.
+    arguments:
+      - { name: warehouse_code, description: Warehouse to plan for, default: all warehouses }
+    messages:
+      - role: user
+        content: |
+          Prepare a restock plan for {{warehouse_code}}.
+          1. Call list_low_stock, passing warehouse_code if a single warehouse code was given above.
+          2. For each product, call movement_history for the last 30 days to estimate weekly demand.
+          3. Propose an order quantity that covers four weeks of demand plus the shortfall.
+          Present a table: SKU, product, on hand, reorder level, weekly demand, proposed order.
+          Do not record any stock movements.
+  - name: investigate_stock_discrepancy
+    title: Investigate a stock discrepancy
+    description: Walk through the movement ledger to explain why the stock of a product differs from expectations.
+    arguments:
+      - { name: sku, description: Product SKU, required: true }
+      - { name: expected_quantity, description: The quantity someone expected to find, default: not stated }
+    messages:
+      - role: user
+        content: |
+          The stock of {{sku}} does not match expectations (expected: {{expected_quantity}}).
+          Use get_product for the current quantities per warehouse and movement_history to list the
+          movements of the last 60 days. Point out adjustments, unusually large shipments and
+          movements without a reference, and suggest what to check physically.
+devFixtures:
+  sql:
+    inventory_db: |
+      CREATE TABLE warehouses (
+        id SERIAL PRIMARY KEY,
+        code TEXT NOT NULL UNIQUE,
+        name TEXT NOT NULL,
+        city TEXT NOT NULL
+      );
+      CREATE TABLE products (
+        id SERIAL PRIMARY KEY,
+        sku TEXT NOT NULL UNIQUE,
+        name TEXT NOT NULL,
+        category TEXT NOT NULL,
+        unit_price NUMERIC(10,2) NOT NULL CHECK (unit_price >= 0),
+        reorder_level INTEGER NOT NULL DEFAULT 0 CHECK (reorder_level >= 0),
+        active BOOLEAN NOT NULL DEFAULT TRUE,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      );
+      CREATE TABLE stock_levels (
+        product_id INTEGER NOT NULL REFERENCES products(id),
+        warehouse_id INTEGER NOT NULL REFERENCES warehouses(id),
+        quantity INTEGER NOT NULL CHECK (quantity >= 0),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+        PRIMARY KEY (product_id, warehouse_id)
+      );
+      CREATE TABLE stock_movements (
+        id SERIAL PRIMARY KEY,
+        product_id INTEGER NOT NULL REFERENCES products(id),
+        warehouse_id INTEGER NOT NULL REFERENCES warehouses(id),
+        quantity INTEGER NOT NULL CHECK (quantity <> 0),
+        reason TEXT NOT NULL CHECK (reason IN ('receipt', 'shipment', 'return', 'adjustment')),
+        reference TEXT,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      );
+      CREATE INDEX stock_movements_product_created ON stock_movements (product_id, created_at DESC);
+
+      INSERT INTO warehouses (code, name, city) VALUES
+        ('BER-1', 'Berlin Central', 'Berlin'),
+        ('HAM-1', 'Hamburg Port', 'Hamburg'),
+        ('MUC-1', 'Munich South', 'Munich');
+      INSERT INTO products (sku, name, category, unit_price, reorder_level, active) VALUES
+        ('PT-DRL-18V', 'Cordless drill 18V', 'Power tools', 129.00, 10, TRUE),
+        ('PT-SAW-CIR', 'Circular saw 1400W', 'Power tools', 159.00, 6, TRUE),
+        ('PT-GRD-125', 'Angle grinder 125mm', 'Power tools', 79.90, 8, TRUE),
+        ('HT-HAM-500', 'Claw hammer 500g', 'Hand tools', 18.50, 25, TRUE),
+        ('HT-SCR-SET', 'Screwdriver set (12 pcs)', 'Hand tools', 34.90, 15, TRUE),
+        ('HT-TAPE-5M', 'Tape measure 5m', 'Hand tools', 9.90, 40, TRUE),
+        ('FX-SCR-4X40', 'Wood screws 4x40 (200 pcs)', 'Fasteners', 7.40, 60, TRUE),
+        ('FX-ANC-8MM', 'Wall anchors 8mm (100 pcs)', 'Fasteners', 5.90, 50, TRUE),
+        ('SF-GLV-L', 'Work gloves, size L', 'Safety', 6.50, 30, TRUE),
+        ('SF-GOG-CLR', 'Safety goggles, clear', 'Safety', 11.90, 20, TRUE),
+        ('PT-DRL-12V', 'Cordless drill 12V (discontinued)', 'Power tools', 89.00, 0, FALSE);
+      INSERT INTO stock_levels (product_id, warehouse_id, quantity)
+      SELECT p.id, w.id, q.quantity
+      FROM (VALUES
+        ('PT-DRL-18V', 'BER-1', 24), ('PT-DRL-18V', 'HAM-1', 12), ('PT-DRL-18V', 'MUC-1', 6),
+        ('PT-SAW-CIR', 'BER-1', 3), ('PT-SAW-CIR', 'MUC-1', 2),
+        ('PT-GRD-125', 'HAM-1', 15),
+        ('HT-HAM-500', 'BER-1', 40), ('HT-HAM-500', 'HAM-1', 18),
+        ('HT-SCR-SET', 'MUC-1', 9),
+        ('HT-TAPE-5M', 'BER-1', 120), ('HT-TAPE-5M', 'HAM-1', 64),
+        ('FX-SCR-4X40', 'BER-1', 35), ('FX-SCR-4X40', 'MUC-1', 12),
+        ('FX-ANC-8MM', 'HAM-1', 210),
+        ('SF-GLV-L', 'BER-1', 22),
+        ('SF-GOG-CLR', 'MUC-1', 31),
+        ('PT-DRL-12V', 'BER-1', 4)
+      ) AS q(sku, code, quantity)
+      JOIN products p ON p.sku = q.sku
+      JOIN warehouses w ON w.code = q.code;
+      INSERT INTO stock_movements (product_id, warehouse_id, quantity, reason, reference, created_at)
+      SELECT p.id, w.id, m.quantity, m.reason, m.reference, now() - make_interval(days => m.days_ago, hours => m.hours_ago)
+      FROM (VALUES
+        ('PT-DRL-18V', 'BER-1', 30, 'receipt', 'PO-1988', 41, 3),
+        ('PT-DRL-18V', 'BER-1', -4, 'shipment', 'SO-77120', 33, 5),
+        ('PT-DRL-18V', 'BER-1', -2, 'shipment', 'SO-77342', 20, 2),
+        ('PT-DRL-18V', 'BER-1', 1, 'return', 'RMA-310', 12, 6),
+        ('PT-DRL-18V', 'BER-1', -1, 'adjustment', NULL, 4, 1),
+        ('PT-DRL-18V', 'HAM-1', 12, 'receipt', 'PO-1990', 38, 4),
+        ('PT-DRL-18V', 'MUC-1', 10, 'receipt', 'PO-1991', 35, 2),
+        ('PT-DRL-18V', 'MUC-1', -4, 'shipment', 'SO-77501', 9, 7),
+        ('PT-SAW-CIR', 'BER-1', 8, 'receipt', 'PO-1975', 50, 1),
+        ('PT-SAW-CIR', 'BER-1', -5, 'shipment', 'SO-77010', 22, 3),
+        ('PT-SAW-CIR', 'MUC-1', 2, 'receipt', 'PO-1995', 15, 2),
+        ('HT-SCR-SET', 'MUC-1', 20, 'receipt', 'PO-1960', 58, 5),
+        ('HT-SCR-SET', 'MUC-1', -11, 'shipment', 'SO-76880', 27, 1),
+        ('FX-SCR-4X40', 'BER-1', 100, 'receipt', 'PO-1970', 45, 2),
+        ('FX-SCR-4X40', 'BER-1', -65, 'shipment', 'SO-77230', 16, 4),
+        ('FX-SCR-4X40', 'MUC-1', 12, 'receipt', 'PO-1996', 6, 3),
+        ('SF-GLV-L', 'BER-1', 40, 'receipt', 'PO-1981', 30, 2),
+        ('SF-GLV-L', 'BER-1', -18, 'shipment', 'SO-77405', 3, 5)
+      ) AS m(sku, code, quantity, reason, reference, days_ago, hours_ago)
+      JOIN products p ON p.sku = m.sku
+      JOIN warehouses w ON w.code = m.code;

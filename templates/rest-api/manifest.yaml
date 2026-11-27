@@ -1,0 +1,400 @@
+# REST template: weather, forecasts, history and air quality from the public Open-Meteo APIs.
+# It works without credentials. For the commercial plan, set FORECAST_BASE_URL to
+# https://customer-api.open-meteo.com/v1 and FORECAST_API_KEY to your key; the key is only sent
+# when it is configured.
+apiVersion: mcpforge.dev/v1
+kind: MCPServer
+metadata:
+  name: weather-rest
+  displayName: Weather (REST API)
+  description: Geocode places and get current weather, hourly and daily forecasts, historical weather and air quality from the Open-Meteo REST APIs.
+  version: 0.1.0
+  domain: Weather and air quality
+  tags: [rest, weather, open-meteo]
+runtime:
+  language: python
+  transports: [stdio, streamable-http]
+auth:
+  type: api_key
+integrations:
+  - id: geocoding
+    type: rest
+    name: Open-Meteo geocoding
+    description: Place search by name.
+    baseUrl: https://geocoding-api.open-meteo.com/v1
+    timeoutSeconds: 10
+  - id: forecast
+    type: rest
+    name: Open-Meteo forecast
+    description: Current conditions and forecasts for up to 16 days.
+    baseUrl: https://api.open-meteo.com/v1
+    auth: { type: api_key_query, queryParam: apikey, optional: true }
+    timeoutSeconds: 10
+  - id: archive
+    type: rest
+    name: Open-Meteo historical weather
+    description: Daily weather history since 1940 from the ERA5 reanalysis.
+    baseUrl: https://archive-api.open-meteo.com/v1
+    timeoutSeconds: 20
+  - id: air_quality
+    type: rest
+    name: Open-Meteo air quality
+    description: Current air quality index and pollutant concentrations.
+    baseUrl: https://air-quality-api.open-meteo.com/v1
+    timeoutSeconds: 10
+tools:
+  - name: find_location
+    title: Find location
+    description: >-
+      Look up places by name and return their coordinates, country, region, time zone and population.
+      Use the latitude and longitude with the weather tools. Returns an empty list when nothing matches.
+    input:
+      type: object
+      properties:
+        name: { type: string, minLength: 2, maxLength: 100, description: 'Place name, for example "Freiburg" or "San Francisco".' }
+        country_code: { type: string, pattern: '^[A-Z]{2}$', description: 'Only places in this country (ISO 3166-1 alpha-2, for example DE).' }
+        count: { type: integer, minimum: 1, maximum: 20, default: 5, description: Maximum number of places. }
+        language: { type: string, pattern: '^[a-z]{2}$', default: en, description: Language of the returned names (ISO 639-1). }
+      required: [name]
+    output:
+      type: array
+      items:
+        type: object
+        properties:
+          id: { type: integer }
+          name: { type: string }
+          latitude: { type: number }
+          longitude: { type: number }
+          elevation: { type: number }
+          country: { type: string }
+          country_code: { type: string }
+          admin1: { type: string, description: State or region. }
+          timezone: { type: string }
+          population: { type: integer }
+        required: [name, latitude, longitude]
+    handler:
+      type: http
+      integration: geocoding
+      path: /search
+      query:
+        name: '{name}'
+        count: '{count}'
+        language: '{language}'
+        countryCode: '{country_code}'
+        format: json
+      responsePath: results
+      responseDefault: []
+    tests:
+      - name: no_matches_is_empty
+        input: { name: Qqqzzxx }
+        mock: { status: 200, body: { generationtime_ms: 0.2 } }
+        expect: { result: [] }
+  - name: get_current_weather
+    title: Get current weather
+    description: >-
+      Current conditions at a coordinate: temperature, feels-like temperature, humidity, precipitation,
+      cloud cover, wind and the WMO weather code (see the weather://wmo-codes resource). Times are local.
+    input:
+      type: object
+      properties:
+        latitude: { type: number, minimum: -90, maximum: 90, description: Latitude in decimal degrees. }
+        longitude: { type: number, minimum: -180, maximum: 180, description: Longitude in decimal degrees. }
+        temperature_unit: { type: string, enum: [celsius, fahrenheit], default: celsius, description: Unit for temperatures. }
+        wind_speed_unit: { type: string, enum: [kmh, ms, mph, kn], default: kmh, description: Unit for wind speeds. }
+      required: [latitude, longitude]
+    output:
+      type: object
+      properties:
+        latitude: { type: number }
+        longitude: { type: number }
+        timezone: { type: string }
+        elevation: { type: number }
+        current_units: { type: object, description: Unit of each value in current. }
+        current:
+          type: object
+          properties:
+            time: { type: string }
+            temperature_2m: { type: number }
+            apparent_temperature: { type: number }
+            relative_humidity_2m: { type: number }
+            is_day: { type: integer }
+            precipitation: { type: number }
+            weather_code: { type: integer }
+            cloud_cover: { type: number }
+            wind_speed_10m: { type: number }
+            wind_direction_10m: { type: number }
+            wind_gusts_10m: { type: number }
+          required: [time, temperature_2m, weather_code]
+      required: [current, current_units]
+    handler:
+      type: http
+      integration: forecast
+      path: /forecast
+      query:
+        latitude: '{latitude}'
+        longitude: '{longitude}'
+        current: temperature_2m,relative_humidity_2m,apparent_temperature,is_day,precipitation,weather_code,cloud_cover,wind_speed_10m,wind_direction_10m,wind_gusts_10m
+        temperature_unit: '{temperature_unit}'
+        wind_speed_unit: '{wind_speed_unit}'
+        timezone: auto
+  - name: get_daily_forecast
+    title: Get daily forecast
+    description: >-
+      Day-by-day forecast for up to 16 days: weather code, minimum and maximum temperature,
+      precipitation total and probability, maximum wind speed, UV index, sunrise and sunset.
+      Values are returned as parallel arrays indexed like daily.time.
+    input:
+      type: object
+      properties:
+        latitude: { type: number, minimum: -90, maximum: 90, description: Latitude in decimal degrees. }
+        longitude: { type: number, minimum: -180, maximum: 180, description: Longitude in decimal degrees. }
+        days: { type: integer, minimum: 1, maximum: 16, default: 7, description: 'Number of days, starting today.' }
+        temperature_unit: { type: string, enum: [celsius, fahrenheit], default: celsius, description: Unit for temperatures. }
+        wind_speed_unit: { type: string, enum: [kmh, ms, mph, kn], default: kmh, description: Unit for wind speeds. }
+        precipitation_unit: { type: string, enum: [mm, inch], default: mm, description: Unit for precipitation amounts. }
+      required: [latitude, longitude]
+    output:
+      type: object
+      properties:
+        timezone: { type: string }
+        daily_units: { type: object }
+        daily:
+          type: object
+          properties:
+            time: { type: array, items: { type: string, format: date } }
+            weather_code: { type: array, items: { type: integer } }
+            temperature_2m_max: { type: array, items: { type: number } }
+            temperature_2m_min: { type: array, items: { type: number } }
+            precipitation_sum: { type: array, items: { type: number } }
+            precipitation_probability_max: { type: array, items: { type: number } }
+            wind_speed_10m_max: { type: array, items: { type: number } }
+            uv_index_max: { type: array, items: { type: number } }
+            sunrise: { type: array, items: { type: string } }
+            sunset: { type: array, items: { type: string } }
+          required: [time]
+      required: [daily, daily_units]
+    handler:
+      type: http
+      integration: forecast
+      path: /forecast
+      query:
+        latitude: '{latitude}'
+        longitude: '{longitude}'
+        daily: weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum,precipitation_probability_max,wind_speed_10m_max,uv_index_max,sunrise,sunset
+        forecast_days: '{days}'
+        temperature_unit: '{temperature_unit}'
+        wind_speed_unit: '{wind_speed_unit}'
+        precipitation_unit: '{precipitation_unit}'
+        timezone: auto
+  - name: get_hourly_forecast
+    title: Get hourly forecast
+    description: >-
+      Hour-by-hour forecast for the next hours (up to one week): temperature, feels-like temperature,
+      precipitation probability and amount, weather code, wind speed and gusts. Values are parallel
+      arrays indexed like hourly.time, in local time.
+    input:
+      type: object
+      properties:
+        latitude: { type: number, minimum: -90, maximum: 90, description: Latitude in decimal degrees. }
+        longitude: { type: number, minimum: -180, maximum: 180, description: Longitude in decimal degrees. }
+        hours: { type: integer, minimum: 1, maximum: 168, default: 24, description: Number of hours from now. }
+        temperature_unit: { type: string, enum: [celsius, fahrenheit], default: celsius, description: Unit for temperatures. }
+        wind_speed_unit: { type: string, enum: [kmh, ms, mph, kn], default: kmh, description: Unit for wind speeds. }
+      required: [latitude, longitude]
+    output:
+      type: object
+      properties:
+        timezone: { type: string }
+        hourly_units: { type: object }
+        hourly:
+          type: object
+          properties:
+            time: { type: array, items: { type: string } }
+            temperature_2m: { type: array, items: { type: number } }
+            apparent_temperature: { type: array, items: { type: number } }
+            precipitation_probability: { type: array, items: { type: number } }
+            precipitation: { type: array, items: { type: number } }
+            weather_code: { type: array, items: { type: integer } }
+            wind_speed_10m: { type: array, items: { type: number } }
+            wind_gusts_10m: { type: array, items: { type: number } }
+          required: [time]
+      required: [hourly, hourly_units]
+    handler:
+      type: http
+      integration: forecast
+      path: /forecast
+      query:
+        latitude: '{latitude}'
+        longitude: '{longitude}'
+        hourly: temperature_2m,apparent_temperature,precipitation_probability,precipitation,weather_code,wind_speed_10m,wind_gusts_10m
+        forecast_hours: '{hours}'
+        temperature_unit: '{temperature_unit}'
+        wind_speed_unit: '{wind_speed_unit}'
+        timezone: auto
+  - name: get_historical_weather
+    title: Get historical weather
+    description: >-
+      Observed daily weather for a date range between 1940-01-01 and about five days ago: weather
+      code, minimum, mean and maximum temperature, precipitation, rain, snowfall and maximum wind
+      speed. Keep ranges under a few years to stay within response limits.
+    input:
+      type: object
+      properties:
+        latitude: { type: number, minimum: -90, maximum: 90, description: Latitude in decimal degrees. }
+        longitude: { type: number, minimum: -180, maximum: 180, description: Longitude in decimal degrees. }
+        start_date: { type: string, format: date, description: First day (YYYY-MM-DD). }
+        end_date: { type: string, format: date, description: 'Last day (YYYY-MM-DD), on or after start_date.' }
+        temperature_unit: { type: string, enum: [celsius, fahrenheit], default: celsius, description: Unit for temperatures. }
+      required: [latitude, longitude, start_date, end_date]
+    output:
+      type: object
+      properties:
+        timezone: { type: string }
+        daily_units: { type: object }
+        daily:
+          type: object
+          properties:
+            time: { type: array, items: { type: string, format: date } }
+            weather_code: { type: array, items: { type: integer } }
+            temperature_2m_max: { type: array, items: { type: number } }
+            temperature_2m_min: { type: array, items: { type: number } }
+            temperature_2m_mean: { type: array, items: { type: number } }
+            precipitation_sum: { type: array, items: { type: number } }
+            rain_sum: { type: array, items: { type: number } }
+            snowfall_sum: { type: array, items: { type: number } }
+            wind_speed_10m_max: { type: array, items: { type: number } }
+          required: [time]
+      required: [daily, daily_units]
+    handler:
+      type: http
+      integration: archive
+      path: /archive
+      query:
+        latitude: '{latitude}'
+        longitude: '{longitude}'
+        start_date: '{start_date}'
+        end_date: '{end_date}'
+        daily: weather_code,temperature_2m_max,temperature_2m_min,temperature_2m_mean,precipitation_sum,rain_sum,snowfall_sum,wind_speed_10m_max
+        temperature_unit: '{temperature_unit}'
+        timezone: auto
+  - name: get_air_quality
+    title: Get air quality
+    description: >-
+      Current air quality at a coordinate: European and US air quality index, particulate matter
+      (PM10, PM2.5), ozone, nitrogen dioxide, sulphur dioxide, carbon monoxide and UV index. See the
+      weather://aqi-scale resource to interpret the European index.
+    input:
+      type: object
+      properties:
+        latitude: { type: number, minimum: -90, maximum: 90, description: Latitude in decimal degrees. }
+        longitude: { type: number, minimum: -180, maximum: 180, description: Longitude in decimal degrees. }
+      required: [latitude, longitude]
+    output:
+      type: object
+      properties:
+        timezone: { type: string }
+        current_units: { type: object }
+        current:
+          type: object
+          properties:
+            time: { type: string }
+            european_aqi: { type: number }
+            us_aqi: { type: number }
+            pm10: { type: number }
+            pm2_5: { type: number }
+            ozone: { type: number }
+            nitrogen_dioxide: { type: number }
+            sulphur_dioxide: { type: number }
+            carbon_monoxide: { type: number }
+            uv_index: { type: number }
+          required: [time]
+      required: [current, current_units]
+    handler:
+      type: http
+      integration: air_quality
+      path: /air-quality
+      query:
+        latitude: '{latitude}'
+        longitude: '{longitude}'
+        current: european_aqi,us_aqi,pm10,pm2_5,ozone,nitrogen_dioxide,sulphur_dioxide,carbon_monoxide,uv_index
+        timezone: auto
+resources:
+  - uri: weather://wmo-codes
+    name: wmo_codes
+    title: WMO weather codes
+    description: Meaning of the WMO weather interpretation codes returned in weather_code fields.
+    handler:
+      type: static
+      value:
+        '0': Clear sky
+        '1': Mainly clear
+        '2': Partly cloudy
+        '3': Overcast
+        '45': Fog
+        '48': Depositing rime fog
+        '51': Light drizzle
+        '53': Moderate drizzle
+        '55': Dense drizzle
+        '56': Light freezing drizzle
+        '57': Dense freezing drizzle
+        '61': Slight rain
+        '63': Moderate rain
+        '65': Heavy rain
+        '66': Light freezing rain
+        '67': Heavy freezing rain
+        '71': Slight snowfall
+        '73': Moderate snowfall
+        '75': Heavy snowfall
+        '77': Snow grains
+        '80': Slight rain showers
+        '81': Moderate rain showers
+        '82': Violent rain showers
+        '85': Slight snow showers
+        '86': Heavy snow showers
+        '95': Thunderstorm
+        '96': Thunderstorm with slight hail
+        '99': Thunderstorm with heavy hail
+  - uri: weather://aqi-scale
+    name: aqi_scale
+    title: European air quality index
+    description: Bands of the European air quality index with health guidance.
+    handler:
+      type: static
+      value:
+        - { range: 0-20, level: Good, guidance: Enjoy outdoor activities. }
+        - { range: 20-40, level: Fair, guidance: Enjoy outdoor activities. }
+        - { range: 40-60, level: Moderate, guidance: Sensitive people should consider reducing intense outdoor activity. }
+        - { range: 60-80, level: Poor, guidance: Consider reducing intense outdoor activity; sensitive people should avoid it. }
+        - { range: 80-100, level: Very poor, guidance: Reduce physical activity outdoors. }
+        - { range: over 100, level: Extremely poor, guidance: Avoid physical activity outdoors. }
+prompts:
+  - name: plan_outdoor_activity
+    title: Plan an outdoor activity
+    description: Find the best time window for an outdoor activity at a place in the coming days.
+    arguments:
+      - { name: activity, description: 'What you want to do, for example "a 3 hour bike ride".', required: true }
+      - { name: place, description: Town or city, required: true }
+      - { name: constraints, description: 'Anything else that matters, for example "no rain, below 28°C, weekend only".', default: none }
+    messages:
+      - role: user
+        content: |
+          I want to plan {{activity}} near {{place}}. Constraints: {{constraints}}
+          1. Use find_location to get the coordinates (ask me if the place is ambiguous).
+          2. Use get_daily_forecast for the next 7 days, then get_hourly_forecast for the most promising days.
+          3. Check get_air_quality if the activity is strenuous.
+          Recommend the two best time windows with temperature, precipitation probability, wind and
+          weather (translate weather codes using the weather://wmo-codes resource), and say what to bring.
+  - name: compare_with_history
+    title: Compare a forecast with history
+    description: Put the coming week's forecast for a place into context with the same week in earlier years.
+    arguments:
+      - { name: place, description: Town or city, required: true }
+      - { name: years, description: How many past years to compare, default: '5' }
+    messages:
+      - role: user
+        content: |
+          Is the coming week unusual for {{place}}? Compare the 7-day forecast with the same calendar
+          week in the past {{years}} years.
+          Use find_location, get_daily_forecast and one get_historical_weather call per past year.
+          Report the average maximum and minimum temperatures and total precipitation per year next
+          to the forecast, and summarise how unusual the forecast is.
