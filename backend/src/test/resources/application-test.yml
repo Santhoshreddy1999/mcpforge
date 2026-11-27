@@ -1,0 +1,36 @@
+spring:
+  datasource:
+    url: jdbc:postgresql://${MCPFORGE_TEST_DB_HOST:localhost}:${MCPFORGE_TEST_DB_PORT:5432}/${MCPFORGE_TEST_DB_NAME:mcpforge_test}
+    username: ${MCPFORGE_TEST_DB_USER:mcpforge}
+    password: ${MCPFORGE_TEST_DB_PASSWORD:mcpforge}
+    hikari:
+      maximum-pool-size: 6
+  data:
+    redis:
+      url: ${MCPFORGE_TEST_REDIS_URL:redis://localhost:6379}
+
+mcpforge:
+  security:
+    jwt-secret: test-only-jwt-secret-0123456789-abcdefghijklmnop
+    encryption-key: MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=
+    # BCrypt cost 12 in production; the minimum keeps the suite fast.
+    bcrypt-strength: 4
+  rate-limit:
+    enabled: false
+    key-prefix: "mcpforge-test:rl:"
+  jobs:
+    enabled: false
+  demo-seed: false
+  registration-enabled: true
+  telemetry-url: http://telemetry.test:8090/api/v1/ingest/executions
+  generator:
+    token: test-generator-token
+    read-timeout: 10s
+  runtime:
+    token: test-runtime-token
+    read-timeout: 10s
+
+logging:
+  level:
+    root: WARN
+    dev.mcpforge: INFO

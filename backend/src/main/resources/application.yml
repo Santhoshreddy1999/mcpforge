@@ -1,0 +1,138 @@
+server:
+  port: 8090
+  shutdown: graceful
+  # X-Forwarded-For is honoured only when the immediate peer is an internal (private network)
+  # proxy, so clients cannot spoof their address for rate limits and audit records.
+  forward-headers-strategy: native
+  error:
+    include-message: never
+    include-stacktrace: never
+  tomcat:
+    max-swallow-size: 4MB
+
+spring:
+  application:
+    name: mcpforge-backend
+  profiles:
+    default: dev
+  lifecycle:
+    timeout-per-shutdown-phase: 20s
+  datasource:
+    url: ${MCPFORGE_DB_URL:jdbc:postgresql://localhost:5432/mcpforge}
+    username: ${MCPFORGE_DB_USER:mcpforge}
+    password: ${MCPFORGE_DB_PASSWORD:}
+    hikari:
+      maximum-pool-size: ${MCPFORGE_DB_POOL_SIZE:10}
+      connection-timeout: 5000
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate
+    properties:
+      hibernate:
+        jdbc:
+          time_zone: UTC
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
+  data:
+    redis:
+      url: ${MCPFORGE_REDIS_URL:redis://localhost:6379}
+      timeout: 2s
+      connect-timeout: 2s
+  mvc:
+    problemdetails:
+      enabled: false
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus
+  endpoint:
+    health:
+      show-details: never
+      probes:
+        enabled: true
+  health:
+    # Redis outages degrade rate limiting to the in-memory fallback; they do not make the
+    # instance unhealthy. /api/v1/system/health reports Redis separately.
+    redis:
+      enabled: false
+  metrics:
+    tags:
+      application: mcpforge-backend
+  prometheus:
+    metrics:
+      export:
+        enabled: true
+
+springdoc:
+  api-docs:
+    enabled: ${MCPFORGE_API_DOCS_ENABLED:true}
+  swagger-ui:
+    enabled: ${MCPFORGE_API_DOCS_ENABLED:true}
+  paths-to-match: /api/v1/**
+
+logging:
+  level:
+    root: INFO
+    org.hibernate.engine.jdbc.spi.SqlExceptionHelper: ERROR
+
+mcpforge:
+  security:
+    jwt-secret: ${MCPFORGE_JWT_SECRET:}
+    encryption-key: ${MCPFORGE_ENCRYPTION_KEY:}
+    bcrypt-strength: 12
+    access-token-ttl: 15m
+    refresh-token-ttl: 14d
+    max-failed-logins: 5
+    lock-duration: 15m
+  cors-origins: ${MCPFORGE_CORS_ORIGINS:http://localhost:4310}
+  registration-enabled: ${MCPFORGE_REGISTRATION_ENABLED:true}
+  demo-seed: ${MCPFORGE_DEMO_SEED:false}
+  allow-private-networks: ${MCPFORGE_ALLOW_PRIVATE_NETWORKS:false}
+  generator:
+    url: ${MCPFORGE_GENERATOR_URL:http://localhost:8091}
+    token: ${GENERATOR_INTERNAL_TOKEN:}
+    connect-timeout: 3s
+    read-timeout: 180s
+  runtime:
+    url: ${MCPFORGE_RUNTIME_URL:http://localhost:8092}
+    token: ${RUNTIME_INTERNAL_TOKEN:}
+    connect-timeout: 3s
+    read-timeout: 120s
+  telemetry-url: ${MCPFORGE_TELEMETRY_URL:http://host.docker.internal:8090/api/v1/ingest/executions}
+  max-request-size: ${MCPFORGE_MAX_REQUEST_BYTES:2MB}
+  max-manifest-size: 1MB
+  execution-retention-days: ${MCPFORGE_EXECUTION_RETENTION_DAYS:30}
+  rate-limit:
+    enabled: true
+    general-per-minute: 600
+    auth-per-minute: 10
+    ai-per-minute: 30
+    key-prefix: "mcpforge:rl:"
+  github:
+    api-url: https://api.github.com
+  jobs:
+    enabled: true
+
+---
+spring:
+  config:
+    activate:
+      on-profile: dev
+  datasource:
+    password: ${MCPFORGE_DB_PASSWORD:mcpforge}
+
+---
+# Production: MCPFORGE_JWT_SECRET and MCPFORGE_ENCRYPTION_KEY are mandatory (startup fails
+# without them) and logs are structured JSON unless MCPFORGE_LOG_FORMAT selects another format.
+spring:
+  config:
+    activate:
+      on-profile: prod
+logging:
+  structured:
+    format:
+      console: ${MCPFORGE_LOG_FORMAT:ecs}
