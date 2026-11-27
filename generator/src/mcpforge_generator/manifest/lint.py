@@ -33,7 +33,17 @@ from .models import (
     StaticHandler,
     ToolSpec,
 )
-from .templating import BUILTIN_VALUES, PROMPT_BUILTINS, classify_sql, sql_params, structured_refs, text_refs
+from .templating import (
+    BUILTIN_VALUES,
+    PROMPT_BUILTINS,
+    STRUCTURED_PLACEHOLDER,
+    classify_sql,
+    optional_segments,
+    required_refs,
+    sql_params,
+    structured_refs,
+    text_refs,
+)
 
 Severity = Literal["error", "warning", "info"]
 
@@ -554,10 +564,35 @@ def _check_handler(
             )  # type: ignore[union-attr]
             return
 
+    if getattr(h, "type", None) not in ("sql", "llm", "code", "static"):
+        for segment in optional_segments(h.model_dump(exclude={"type", "integration"})):
+            if not STRUCTURED_PLACEHOLDER.search(segment):
+                r.add(
+                    "info",
+                    "optional_segment_without_placeholder",
+                    hpath,
+                    f"Optional segment {{?{segment}}} has no placeholder, so it is always included.",
+                )
+
     writes = False
     match h:
         case HttpHandler():
             _check_refs(structured_refs([h.path, h.query, h.headers, h.body]), params, hpath, r)
+            if tool is not None:
+                props = _schema_props(tool.input)
+                required = set(tool.input.required or [])
+                for ref in sorted(required_refs(h.path)):
+                    prop = props.get(ref)
+                    if prop is not None and ref not in required and not prop.has_default:
+                        r.add(
+                            "warning",
+                            "optional_path_parameter",
+                            f"{hpath}.path",
+                            f"Path placeholder {{{ref}}} uses the optional parameter {ref!r}, "
+                            "so calls without it fail.",
+                            f"Make {ref!r} required, give it a default, or wrap that part of the path in an optional "
+                            f"segment such as {{? /{{{ref}}}}}.",
+                        )
             if not h.path.startswith("/") or h.path.startswith("//"):
                 r.add(
                     "error",

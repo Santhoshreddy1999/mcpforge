@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from typing import Any
 
 _NAME = r"\$?[A-Za-z_][A-Za-z0-9_]*"
 STRUCTURED_PLACEHOLDER = re.compile(rf"\{{({_NAME})\}}")
+# {? label:{label}} is kept only when every placeholder inside it has a non-empty value.
+OPTIONAL_SEGMENT = re.compile(r"\{\?((?:[^{}]|\{" + _NAME + r"\})*)\}")
 TEXT_PLACEHOLDER = re.compile(rf"\{{\{{\s*({_NAME})\s*\}}\}}")
 
 # Values the runtime supplies itself; templates reference them like arguments ({$now}, :$principal).
@@ -33,6 +36,35 @@ def structured_refs(value: Any) -> set[str]:
         for v in value:
             found |= structured_refs(v)
     return found
+
+
+def expand_optional(template: str, values: Mapping[str, Any]) -> str:
+    """Resolve optional segments for sample values; built-in values always count as present."""
+
+    def segment(match: re.Match[str]) -> str:
+        inner = match.group(1)
+        names = STRUCTURED_PLACEHOLDER.findall(inner)
+        return inner if all(n.startswith("$") or values.get(n) not in (None, "") for n in names) else ""
+
+    return OPTIONAL_SEGMENT.sub(segment, template)
+
+
+def required_refs(template: str) -> set[str]:
+    """Placeholders outside optional segments, which rendering always needs."""
+    return set(STRUCTURED_PLACEHOLDER.findall(OPTIONAL_SEGMENT.sub("", template)))
+
+
+def optional_segments(value: Any) -> Iterator[str]:
+    """The contents of every ``{? ...}`` segment inside a JSON-like value."""
+    if isinstance(value, str):
+        yield from OPTIONAL_SEGMENT.findall(value)
+    elif isinstance(value, dict):
+        for k, v in value.items():
+            yield from optional_segments(k)
+            yield from optional_segments(v)
+    elif isinstance(value, list):
+        for v in value:
+            yield from optional_segments(v)
 
 
 def text_refs(value: str | None) -> set[str]:

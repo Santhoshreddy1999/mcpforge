@@ -2,9 +2,11 @@
 
 Structured templates (paths, query strings, headers, bodies, keys, filters) use ``{param}``.
 A value that is exactly ``"{param}"`` keeps the argument's JSON type; placeholders inside a
-longer string are substituted as text. Arguments inside a MongoDB ``$regex`` are escaped so
-they match literally. Free-text templates (LLM prompts, MCP prompts) use ``{{param}}``.
-Names starting with ``$`` are built-in values: ``$now``, ``$today`` and ``$principal``.
+longer string are substituted as text. An optional segment ``{? label:{label}}`` is kept only
+when every placeholder inside it has a non-empty value. Arguments inside a MongoDB ``$regex``
+are escaped so they match literally. Free-text templates (LLM prompts, MCP prompts) use
+``{{param}}``. Names starting with ``$`` are built-in values: ``$now``, ``$today`` and
+``$principal``.
 """
 
 from __future__ import annotations
@@ -23,6 +25,7 @@ from pydantic import BaseModel
 
 # "$"-prefixed names are built-in values ({$now}, {$principal}) that the server supplies.
 PLACEHOLDER = re.compile(r"\{(\$?[A-Za-z_][A-Za-z0-9_]*)\}")
+OPTIONAL_SEGMENT = re.compile(r"\{\?((?:[^{}]|\{\$?[A-Za-z_][A-Za-z0-9_]*\})*)\}")
 TEXT_PLACEHOLDER = re.compile(r"\{\{\s*(\$?[A-Za-z_][A-Za-z0-9_]*)\s*\}\}")
 _PATH_TOKEN = re.compile(r"[^.\[\]]+|\[(\d+)\]")
 
@@ -88,11 +91,32 @@ def _text(value: Any) -> str:
     return str(plain)
 
 
+def expand_optional(template: str, args: Mapping[str, Any]) -> str:
+    """Keep ``{? ...}`` segments whose placeholders all have non-empty values and drop the rest."""
+
+    def segment(match: re.Match[str]) -> str:
+        inner = match.group(1)
+        return inner if all(args.get(name) not in (None, "") for name in PLACEHOLDER.findall(inner)) else ""
+
+    return OPTIONAL_SEGMENT.sub(segment, template) if "{?" in template else template
+
+
 def render_string(template: str, args: Mapping[str, Any]) -> Any:
+    if "{?" in template:
+        template = expand_optional(template, args)
+        if not template.strip():
+            return None
     whole = PLACEHOLDER.fullmatch(template)
     if whole:
         return args.get(whole.group(1))
     return PLACEHOLDER.sub(lambda m: _text(args.get(m.group(1))), template)
+
+
+def _may_vanish(value: Any) -> bool:
+    """Template values that render to nothing when the arguments they use are missing."""
+    if isinstance(value, (Mapping, list)):
+        return True
+    return isinstance(value, str) and bool(PLACEHOLDER.fullmatch(value) or OPTIONAL_SEGMENT.search(value))
 
 
 def render_structured(template: Any, args: Mapping[str, Any], *, drop_missing: bool = True) -> Any:
@@ -104,7 +128,8 @@ def render_structured(template: Any, args: Mapping[str, Any], *, drop_missing: b
     entry this way is omitted too: ``{"price": {"$gte": "{min}"}}`` without ``min`` is no
     constraint at all, not ``{"price": {}}``. The same holds for objects in lists, so an
     optional ``$match`` stage leaves a pipeline and an ``$or`` whose branches all depend on
-    missing arguments disappears instead of becoming ``[{}]``.
+    missing arguments disappears instead of becoming ``[{}]``. A string made only of optional
+    segments that are all dropped is omitted as well.
     """
     if isinstance(template, str):
         return render_string(template, args)
@@ -116,16 +141,13 @@ def render_structured(template: Any, args: Mapping[str, Any], *, drop_missing: b
             else:
                 rendered = render_structured(value, args, drop_missing=drop_missing)
             if drop_missing and (
-                (
-                    rendered is None
-                    and (
-                        isinstance(value, (Mapping, list)) or (isinstance(value, str) and PLACEHOLDER.fullmatch(value))
-                    )
-                )
-                or (isinstance(value, Mapping) and value and rendered == {})
+                (rendered is None and _may_vanish(value)) or (isinstance(value, Mapping) and value and rendered == {})
             ):
                 continue
-            out[str(render_string(str(key), args))] = rendered
+            new_key = render_string(str(key), args)
+            if new_key in (None, "") and drop_missing:
+                continue
+            out[str(new_key)] = rendered
         if "$regex" in template and "$regex" not in out:
             return None
         return out
@@ -144,6 +166,10 @@ def render_structured(template: Any, args: Mapping[str, Any], *, drop_missing: b
 
 def _render_regex(template: str, args: Mapping[str, Any]) -> str | None:
     """Arguments inside a ``$regex`` match literally; only the template's own text is a pattern."""
+    if "{?" in template:
+        template = expand_optional(template, args)
+        if not template:
+            return None
     whole = PLACEHOLDER.fullmatch(template)
     if whole and args.get(whole.group(1)) is None:
         return None

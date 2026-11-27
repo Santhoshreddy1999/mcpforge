@@ -77,6 +77,59 @@ def test_literal_empty_containers_and_scalar_lists_are_kept() -> None:
     assert render_structured({"ids": ["{a}", "{b}"]}, {"a": 1}) == {"ids": [1, None]}
 
 
+# -- optional segments ----------------------------------------------------------------------------
+
+ISSUE_SEARCH = {"q": 'repo:{owner}/{repo} is:issue{? state:{state}}{? label:"{label}"}{? {query}}'}
+
+
+def test_optional_segments_need_every_placeholder_inside_them() -> None:
+    args = {"owner": "octo", "repo": "app"}
+    assert render_structured(ISSUE_SEARCH, args) == {"q": "repo:octo/app is:issue"}
+    rendered = render_structured(ISSUE_SEARCH, {**args, "label": "good first issue", "query": "crash", "state": ""})
+    assert rendered == {"q": 'repo:octo/app is:issue label:"good first issue" crash'}
+
+
+def test_values_made_only_of_dropped_segments_are_omitted() -> None:
+    template = {"q": "{? {query}}", "note": "{?Ref {ticket}}", "keep": "{?{limit}}"}
+    assert render_structured(template, {}) == {}
+    assert render_structured(template, {"ticket": "T-1", "limit": 5}) == {"note": "Ref T-1", "keep": 5}
+
+
+def test_optional_path_segments_are_encoded(compile_statement: Callable[[str, str], Any]) -> None:
+    rest = importlib.import_module("mcpforge_generator.targets.python.runtime.adapters.rest")
+    client = types.SimpleNamespace(error=lambda message, **_: ValueError(message))
+    render = rest.RestClient._render_path
+    assert render(client, "/repos/{owner}/{repo}/labels{?/{name}}", {"owner": "o", "repo": "r"}) == "/repos/o/r/labels"
+    assert render(client, "/items{?/{id}}", {"id": "a/../b"}) == "/items/a%2F..%2Fb"
+    with pytest.raises(ValueError, match="path parameter 'repo'"):
+        render(client, "/repos/{owner}/{repo}", {"owner": "o"})
+    for owner in ("..", "."):
+        with pytest.raises(ValueError, match="cannot be '.' or '..'"):
+            render(client, "/repos/{owner}/{repo}/readme", {"owner": owner, "repo": "x"})
+    assert render(client, "/files/{name}", {"name": "...txt"}) == "/files/...txt"
+
+
+def test_lint_flags_optional_path_parameters_outside_segments() -> None:
+    manifest = yaml.safe_load((REPO / "templates" / "rest-api" / "manifest.yaml").read_text(encoding="utf-8"))
+    handler = _tool(manifest, "find_location")["handler"]
+    handler["path"] = "/search/{country_code}"
+    assert _issues(manifest)["optional_path_parameter"] == "warning"
+    handler["path"] = "/search/{language}"
+    assert "optional_path_parameter" not in _issues(manifest)
+    handler["path"] = "/search{?/{country_code}}"
+    assert "optional_path_parameter" not in _issues(manifest)
+    handler["query"]["format"] = "{?json}"
+    assert _issues(manifest)["optional_segment_without_placeholder"] == "info"
+
+
+def test_generated_tests_expect_the_expanded_path() -> None:
+    manifest = yaml.safe_load((REPO / "templates" / "rest-api" / "manifest.yaml").read_text(encoding="utf-8"))
+    _tool(manifest, "find_location")["handler"]["path"] = "/search{?/{country_code}}"
+    tests = _files(manifest)["tests/test_tools.py"]
+    assert 'assert request.url.path == "/v1/search"' in tests
+    assert "{?" not in tests
+
+
 # -- built-in values ------------------------------------------------------------------------------
 
 

@@ -34,7 +34,7 @@ from ...manifest.models import (
     SqlIntegration,
     ToolSpec,
 )
-from ...manifest.templating import STRUCTURED_PLACEHOLDER
+from ...manifest.templating import STRUCTURED_PLACEHOLDER, expand_optional
 from ..base import ProjectInfo, integration_kind, test_value
 from .emit import py_pretty, resource_variables
 
@@ -89,6 +89,7 @@ def render_template_string(template: str, args: dict[str, Any]) -> Any:
             return m.group(0)
         return "" if args.get(m.group(1)) is None else str(args.get(m.group(1)))
 
+    template = expand_optional(template, args)
     whole = STRUCTURED_PLACEHOLDER.fullmatch(template)
     if whole and not whole.group(1).startswith("$"):
         return args.get(whole.group(1))
@@ -161,8 +162,8 @@ def _http_asserts(info: ProjectInfo, tool: ToolSpec, args: dict[str, Any]) -> li
     lines = [f"request = fakes[{h.integration!r}].requests[-1]", f"assert request.method == {h.method!r}"]
     if not isinstance(integ, RestIntegration):
         return lines
-    rendered = h.path
-    for name in STRUCTURED_PLACEHOLDER.findall(h.path):
+    rendered = expand_optional(h.path, args)
+    for name in STRUCTURED_PLACEHOLDER.findall(rendered):
         value = args.get(name)
         if value is None:
             return lines

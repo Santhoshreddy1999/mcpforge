@@ -18,7 +18,7 @@ from urllib.parse import quote, urlsplit
 import httpx2
 
 from .. import config
-from ..jsonutil import PLACEHOLDER, extract_path, render_structured, to_jsonable
+from ..jsonutil import PLACEHOLDER, expand_optional, extract_path, render_structured, to_jsonable
 from ..logs import redact_text
 from ..settings import ConfigError, env_str, get_settings, require_env
 from .base import Adapter
@@ -161,9 +161,12 @@ class RestClient(Adapter):
             text = ("true" if plain else "false") if isinstance(plain, bool) else str(plain)
             return quote(text, safe="")
 
-        path = PLACEHOLDER.sub(substitute, template)
+        path = PLACEHOLDER.sub(substitute, expand_optional(template, args))
         if not path.startswith("/") or path.startswith("//"):
             raise self.error("Request path must be relative to the integration base URL.", code="invalid_path")
+        # HTTP clients collapse dot segments, so ".." would reach a different endpoint.
+        if any(segment in (".", "..") for segment in path.split("?")[0].split("/")):
+            raise self.error("Path parameters cannot be '.' or '..'.", code="invalid_path")
         return path
 
     def _render_query(self, template: Mapping[str, Any] | None, args: Mapping[str, Any]) -> dict[str, Any]:
