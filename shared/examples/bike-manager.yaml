@@ -1,0 +1,235 @@
+# Example manifest produced by the AI builder from:
+#   "I want an MCP server for my bike management application. It should allow me to fetch
+#    fuel records, add fuel entries, calculate mileage, view service history, and track expenses."
+apiVersion: mcpforge.dev/v1
+kind: MCPServer
+metadata:
+  name: bike-manager
+  displayName: Bike Manager
+  description: Fuel, mileage, service and expense tracking for personal motorcycles.
+  version: 0.1.0
+  domain: Personal vehicles
+  tags: [vehicles, finance]
+runtime:
+  language: python
+  transports: [stdio, streamable-http]
+  http:
+    port: 8000
+auth:
+  type: api_key
+integrations:
+  - id: bikes_db
+    type: postgres
+    name: Bike database
+    description: PostgreSQL database of the bike management application.
+    readOnly: false
+tools:
+  - name: list_bikes
+    description: List all bikes with their make, model, registration and current odometer reading.
+    input:
+      type: object
+      properties: {}
+    output:
+      type: array
+      items:
+        type: object
+        properties:
+          id: { type: integer }
+          name: { type: string }
+          make: { type: string }
+          model: { type: string }
+          registration: { type: string }
+          odometer_km: { type: number }
+        required: [id, name]
+    handler:
+      type: sql
+      integration: bikes_db
+      statement: |
+        SELECT b.id, b.name, b.make, b.model, b.registration,
+               COALESCE(MAX(f.odometer_km), b.initial_odometer_km)::float AS odometer_km
+        FROM bikes b LEFT JOIN fuel_records f ON f.bike_id = b.id
+        GROUP BY b.id ORDER BY b.name
+    tests:
+      - name: returns_rows
+        mock: { rows: [{ id: 1, name: Daily, make: Honda, model: CB350, registration: KA01AB1234, odometer_km: 12450.5 }] }
+        expect: { result: [{ id: 1, name: Daily }] }
+  - name: get_fuel_records
+    description: Fetch fuel fill-ups for a bike, newest first, optionally limited to a date range.
+    input:
+      type: object
+      properties:
+        bike_id: { type: integer, description: Bike identifier from list_bikes., minimum: 1 }
+        since: { type: string, format: date, description: Only include fill-ups on or after this date. }
+        limit: { type: integer, minimum: 1, maximum: 500, default: 50, description: Maximum records to return. }
+      required: [bike_id]
+    output:
+      type: array
+      items:
+        type: object
+        properties:
+          id: { type: integer }
+          filled_at: { type: string, format: date }
+          litres: { type: number }
+          price_per_litre: { type: number }
+          total_cost: { type: number }
+          odometer_km: { type: number }
+          station: { type: string }
+    handler:
+      type: sql
+      integration: bikes_db
+      statement: |
+        SELECT id, filled_at, litres::float, price_per_litre::float, (litres * price_per_litre)::float AS total_cost,
+               odometer_km::float, station
+        FROM fuel_records
+        WHERE bike_id = :bike_id AND (CAST(:since AS date) IS NULL OR filled_at >= CAST(:since AS date))
+        ORDER BY filled_at DESC, id DESC
+        LIMIT :limit
+      maxRows: 500
+  - name: add_fuel_entry
+    description: Record a fuel fill-up for a bike. Use this after the user reports refuelling.
+    operation: write
+    approval: { status: approved, approvedBy: owner@example.com, note: Inserts a single fuel record. }
+    input:
+      type: object
+      properties:
+        bike_id: { type: integer, minimum: 1, description: Bike identifier. }
+        filled_at: { type: string, format: date, description: Date of the fill-up. }
+        litres: { type: number, exclusiveMinimum: 0, maximum: 100, description: Litres of fuel added. }
+        price_per_litre: { type: number, exclusiveMinimum: 0, description: Price paid per litre. }
+        odometer_km: { type: number, minimum: 0, description: Odometer reading at the fill-up. }
+        station: { type: string, maxLength: 120, description: Fuel station name. }
+      required: [bike_id, filled_at, litres, price_per_litre, odometer_km]
+    output:
+      type: object
+      properties:
+        id: { type: integer }
+        total_cost: { type: number }
+      required: [id]
+    handler:
+      type: sql
+      integration: bikes_db
+      mode: one
+      statement: |
+        INSERT INTO fuel_records (bike_id, filled_at, litres, price_per_litre, odometer_km, station)
+        VALUES (:bike_id, :filled_at, :litres, :price_per_litre, :odometer_km, :station)
+        RETURNING id, (litres * price_per_litre)::float AS total_cost
+    access: { scopes: [fuel:write] }
+  - name: calculate_mileage
+    description: Calculate fuel efficiency (km per litre) and cost per km for a bike between two fill-ups dates.
+    input:
+      type: object
+      properties:
+        bike_id: { type: integer, minimum: 1, description: Bike identifier. }
+        since: { type: string, format: date, description: Start of the period (inclusive). }
+      required: [bike_id]
+    output:
+      type: object
+      properties:
+        fill_ups: { type: integer }
+        distance_km: { type: number }
+        litres: { type: number }
+        km_per_litre: { type: number }
+        cost_per_km: { type: number }
+    handler:
+      type: sql
+      integration: bikes_db
+      mode: one
+      statement: |
+        WITH f AS (
+          SELECT * FROM fuel_records
+          WHERE bike_id = :bike_id AND (CAST(:since AS date) IS NULL OR filled_at >= CAST(:since AS date))
+        )
+        SELECT COUNT(*)::int AS fill_ups,
+               COALESCE(MAX(odometer_km) - MIN(odometer_km), 0)::float AS distance_km,
+               COALESCE(SUM(litres), 0)::float AS litres,
+               COALESCE((MAX(odometer_km) - MIN(odometer_km)) / NULLIF(SUM(litres) - (ARRAY_AGG(litres ORDER BY odometer_km))[1], 0), 0)::float AS km_per_litre,
+               COALESCE(SUM(litres * price_per_litre) / NULLIF(MAX(odometer_km) - MIN(odometer_km), 0), 0)::float AS cost_per_km
+        FROM f
+  - name: get_service_history
+    description: View the service history of a bike including work done, workshop and cost.
+    input:
+      type: object
+      properties:
+        bike_id: { type: integer, minimum: 1, description: Bike identifier. }
+      required: [bike_id]
+    handler:
+      type: sql
+      integration: bikes_db
+      statement: |
+        SELECT id, serviced_at, odometer_km::float, workshop, description, cost::float
+        FROM service_records WHERE bike_id = :bike_id ORDER BY serviced_at DESC
+  - name: get_expense_summary
+    description: Summarise fuel and service expenses per month for a bike over the last N months.
+    input:
+      type: object
+      properties:
+        bike_id: { type: integer, minimum: 1, description: Bike identifier. }
+        months: { type: integer, minimum: 1, maximum: 36, default: 6, description: Number of months to include. }
+      required: [bike_id]
+    handler:
+      type: sql
+      integration: bikes_db
+      statement: |
+        SELECT to_char(month, 'YYYY-MM') AS month, SUM(fuel)::float AS fuel, SUM(service)::float AS service,
+               SUM(fuel + service)::float AS total
+        FROM (
+          SELECT date_trunc('month', filled_at) AS month, litres * price_per_litre AS fuel, 0 AS service
+          FROM fuel_records WHERE bike_id = :bike_id
+          UNION ALL
+          SELECT date_trunc('month', serviced_at), 0, cost FROM service_records WHERE bike_id = :bike_id
+        ) e
+        WHERE month >= date_trunc('month', now()) - make_interval(months => :months - 1)
+        GROUP BY month ORDER BY month
+resources:
+  - uri: bikes://{bike_id}/summary
+    name: bike_summary
+    description: Latest odometer, fuel efficiency and last service for a bike.
+    handler:
+      type: sql
+      integration: bikes_db
+      mode: one
+      statement: |
+        SELECT b.id, b.name,
+               (SELECT MAX(odometer_km)::float FROM fuel_records WHERE bike_id = b.id) AS odometer_km,
+               (SELECT MAX(serviced_at) FROM service_records WHERE bike_id = b.id) AS last_service
+        FROM bikes b WHERE b.id = CAST(:bike_id AS integer)
+prompts:
+  - name: monthly_report
+    description: Draft a monthly cost and efficiency report for a bike.
+    arguments:
+      - { name: bike_id, description: Bike identifier, required: true }
+      - { name: month, description: Month in YYYY-MM format }
+    messages:
+      - role: user
+        content: |
+          Using the bike-manager tools, prepare a report for bike {{bike_id}} for {{month}}:
+          fuel efficiency (calculate_mileage), expenses (get_expense_summary) and any services
+          (get_service_history). Highlight anomalies such as a sudden drop in km per litre.
+devFixtures:
+  sql:
+    bikes_db: |
+      CREATE TABLE bikes (
+        id SERIAL PRIMARY KEY, name TEXT NOT NULL, make TEXT, model TEXT, registration TEXT,
+        initial_odometer_km NUMERIC(10,1) NOT NULL DEFAULT 0
+      );
+      CREATE TABLE fuel_records (
+        id SERIAL PRIMARY KEY, bike_id INT NOT NULL REFERENCES bikes(id), filled_at DATE NOT NULL,
+        litres NUMERIC(6,2) NOT NULL CHECK (litres > 0), price_per_litre NUMERIC(8,2) NOT NULL,
+        odometer_km NUMERIC(10,1) NOT NULL, station TEXT
+      );
+      CREATE TABLE service_records (
+        id SERIAL PRIMARY KEY, bike_id INT NOT NULL REFERENCES bikes(id), serviced_at DATE NOT NULL,
+        odometer_km NUMERIC(10,1), workshop TEXT, description TEXT, cost NUMERIC(10,2) NOT NULL DEFAULT 0
+      );
+      CREATE INDEX ON fuel_records (bike_id, filled_at DESC);
+      CREATE INDEX ON service_records (bike_id, serviced_at DESC);
+      INSERT INTO bikes (name, make, model, registration, initial_odometer_km)
+        VALUES ('Daily', 'Honda', 'CB350', 'KA01AB1234', 11000), ('Weekend', 'Royal Enfield', 'Himalayan', 'KA02CD5678', 4200);
+      INSERT INTO fuel_records (bike_id, filled_at, litres, price_per_litre, odometer_km, station) VALUES
+        (1, CURRENT_DATE - 60, 9.5, 102.5, 11420, 'Shell Indiranagar'),
+        (1, CURRENT_DATE - 40, 10.1, 103.1, 11810, 'HP Koramangala'),
+        (1, CURRENT_DATE - 18, 9.8, 103.9, 12190, 'Shell Indiranagar'),
+        (2, CURRENT_DATE - 25, 14.2, 103.0, 4780, 'Indian Oil Hosur Road');
+      INSERT INTO service_records (bike_id, serviced_at, odometer_km, workshop, description, cost) VALUES
+        (1, CURRENT_DATE - 50, 11600, 'Honda Wing World', 'Oil change and chain adjustment', 2450),
+        (2, CURRENT_DATE - 90, 4300, 'RE Service Centre', 'First free service', 650);
