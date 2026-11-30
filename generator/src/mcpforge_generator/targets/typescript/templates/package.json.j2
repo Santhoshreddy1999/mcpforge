@@ -1,0 +1,30 @@
+{
+  "name": {{ info.slug | ts }},
+  "version": {{ info.version | ts }},
+  "description": {{ info.description | ts }},
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "build": "tsc",
+    "start": "node dist/server.js",
+{% if info.has_http %}
+    "start:http": "MCP_TRANSPORT={{ info.http_transport }} node dist/server.js",
+{% endif %}
+    "dev": "tsx src/server.ts",
+    "check": "node dist/server.js --check",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "lint": "tsc --noEmit"
+  },
+  "dependencies": {
+{% for dep in dependencies %}
+    {{ dep.name | ts }}: {{ dep.version | ts }}{{ "," if not loop.last else "" }}
+{% endfor %}
+  },
+  "devDependencies": {
+{% for dep in dev_dependencies %}
+    {{ dep.name | ts }}: {{ dep.version | ts }}{{ "," if not loop.last else "" }}
+{% endfor %}
+  }
+}

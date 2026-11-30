@@ -18,9 +18,12 @@ class Target:
 
 
 def _targets() -> dict[str, Target]:
-    from . import python
+    from . import python, typescript
 
-    return {"python": Target("python", python.generate, python.profile)}
+    return {
+        "python": Target("python", python.generate, python.profile),
+        "typescript": Target("typescript", typescript.generate, typescript.profile),
+    }
 
 
 def get_target(language: str) -> Target:
