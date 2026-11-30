@@ -1,0 +1,6 @@
+name: AI agent with memory
+description: An LLM-powered assistant with Redis-backed memory — ask questions, remember facts, recall context and summarize sessions.
+category: ai
+difficulty: advanced
+order: 90
+tags: [llm, redis, memory, ai-agent, openai]

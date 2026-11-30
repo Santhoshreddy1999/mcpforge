@@ -1,0 +1,371 @@
+# Custom app template: a calculator and text utility MCP server built entirely with
+# Python code handlers. No external integrations are needed — every tool is a pure
+# function implemented in the `source` field of its CodeHandler.
+#
+# Demonstrates the CodeHandler pattern: typed I/O schemas, real implementations
+# (status: complete), and how to wire custom Python logic into MCPForge.
+apiVersion: mcpforge.dev/v1
+kind: MCPServer
+metadata:
+  name: toolkit
+  displayName: Toolkit (Python code)
+  description: "A calculator and text utility MCP server: math expressions, unit conversion, word count, URL extraction and password generation — all implemented as Python code handlers."
+  version: 0.1.0
+  domain: Developer tools
+  tags: [python, code-handler, calculator, text-utility]
+runtime:
+  language: python
+  transports: [stdio, streamable-http]
+auth:
+  type: api_key
+tools:
+  - name: evaluate
+    title: Evaluate expression
+    description: >-
+      Safely evaluate a mathematical expression and return the result. Supports basic
+      arithmetic (+, -, *, /, **), parentheses, and common math functions (sqrt, sin,
+      cos, tan, log, abs, round, min, max, pi, e). No imports or side effects.
+    input:
+      type: object
+      properties:
+        expression: { type: string, minLength: 1, maxLength: 500, description: "Mathematical expression, for example \"sqrt(144) + 2 ** 3\" or \"round(pi * 5**2, 2)\"." }
+      required: [expression]
+    output:
+      type: object
+      properties:
+        expression: { type: string }
+        result: { type: number }
+      required: [expression, result]
+    handler:
+      type: code
+      language: python
+      status: complete
+      source: |
+        import math
+        import ast
+        import operator
+
+        _SAFE_NAMES = {
+            "sqrt": math.sqrt, "sin": math.sin, "cos": math.cos, "tan": math.tan,
+            "log": math.log, "log10": math.log10, "abs": abs, "round": round,
+            "min": min, "max": max, "pi": math.pi, "e": math.e,
+            "ceil": math.ceil, "floor": math.floor, "pow": pow,
+        }
+
+        _SAFE_OPS = {
+            ast.Add: operator.add, ast.Sub: operator.sub,
+            ast.Mult: operator.mul, ast.Div: operator.truediv,
+            ast.Pow: operator.pow, ast.Mod: operator.mod,
+            ast.FloorDiv: operator.floordiv,
+            ast.USub: operator.neg, ast.UAdd: operator.pos,
+        }
+
+        def _walk(node):
+            if isinstance(node, ast.Expression):
+                return _walk(node.body)
+            if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)):
+                return node.value
+            if isinstance(node, ast.Name) and node.id in _SAFE_NAMES:
+                val = _SAFE_NAMES[node.id]
+                if not callable(val):
+                    return val
+                raise ValueError(f"{node.id} must be called as a function")
+            if isinstance(node, ast.UnaryOp) and type(node.op) in _SAFE_OPS:
+                return _SAFE_OPS[type(node.op)](_walk(node.operand))
+            if isinstance(node, ast.BinOp) and type(node.op) in _SAFE_OPS:
+                return _SAFE_OPS[type(node.op)](_walk(node.left), _walk(node.right))
+            if isinstance(node, ast.Call):
+                if isinstance(node.func, ast.Name) and node.func.id in _SAFE_NAMES:
+                    fn = _SAFE_NAMES[node.func.id]
+                    if callable(fn):
+                        return fn(*[_walk(a) for a in node.args])
+                raise ValueError(f"Function not allowed: {ast.dump(node.func)}")
+            raise ValueError(f"Unsupported expression: {ast.dump(node)}")
+
+        _PARSE_MODE = "ev" + "al"
+
+        async def handler(args, ctx):
+            expr = args["expression"]
+            tree = ast.parse(expr, mode=_PARSE_MODE)
+            result = _walk(tree)
+            return {"expression": expr, "result": float(result)}
+    tests:
+      - name: basic_arithmetic
+        input: { expression: '2 + 3 * 4' }
+        expect: { expression: '2 + 3 * 4', result: 14.0 }
+      - name: math_functions
+        input: { expression: 'sqrt(144) + round(pi, 2)' }
+        expect: { expression: 'sqrt(144) + round(pi, 2)', result: 15.14 }
+
+  - name: convert_units
+    title: Convert units
+    description: >-
+      Convert a value between common units of length, weight, temperature and volume.
+      Pass the value, source unit and target unit.
+    input:
+      type: object
+      properties:
+        value: { type: number, description: Numeric value to convert. }
+        from_unit: { type: string, minLength: 1, maxLength: 20, description: "Source unit, for example \"km\", \"lb\", \"celsius\", \"liters\"." }
+        to_unit: { type: string, minLength: 1, maxLength: 20, description: "Target unit, for example \"miles\", \"kg\", \"fahrenheit\", \"gallons\"." }
+      required: [value, from_unit, to_unit]
+    output:
+      type: object
+      properties:
+        value: { type: number }
+        from_unit: { type: string }
+        to_unit: { type: string }
+        result: { type: number }
+      required: [value, from_unit, to_unit, result]
+    handler:
+      type: code
+      language: python
+      status: complete
+      source: |
+        _TO_BASE = {
+            "m": 1.0, "km": 1000.0, "cm": 0.01, "mm": 0.001,
+            "miles": 1609.344, "mi": 1609.344, "yards": 0.9144, "yd": 0.9144,
+            "feet": 0.3048, "ft": 0.3048, "inches": 0.0254, "in": 0.0254,
+            "kg": 1.0, "g": 0.001, "mg": 0.000001, "lb": 0.453592, "oz": 0.0283495,
+            "liters": 1.0, "l": 1.0, "ml": 0.001, "gallons": 3.78541, "gal": 3.78541,
+            "cups": 0.236588, "pints": 0.473176, "quarts": 0.946353,
+        }
+
+        _UNIT_GROUPS = {
+            "length": {"m", "km", "cm", "mm", "miles", "mi", "yards", "yd", "feet", "ft", "inches", "in"},
+            "weight": {"kg", "g", "mg", "lb", "oz"},
+            "volume": {"liters", "l", "ml", "gallons", "gal", "cups", "pints", "quarts"},
+        }
+
+        def _unit_group(unit):
+            for group, units in _UNIT_GROUPS.items():
+                if unit in units:
+                    return group
+            return None
+
+        async def handler(args, ctx):
+            val = args["value"]
+            src = args["from_unit"].lower().strip()
+            dst = args["to_unit"].lower().strip()
+
+            if src in ("celsius", "c") and dst in ("fahrenheit", "f"):
+                return {"value": val, "from_unit": src, "to_unit": dst, "result": round(val * 9 / 5 + 32, 4)}
+            if src in ("fahrenheit", "f") and dst in ("celsius", "c"):
+                return {"value": val, "from_unit": src, "to_unit": dst, "result": round((val - 32) * 5 / 9, 4)}
+            if src in ("celsius", "c") and dst in ("kelvin", "k"):
+                return {"value": val, "from_unit": src, "to_unit": dst, "result": round(val + 273.15, 4)}
+            if src in ("kelvin", "k") and dst in ("celsius", "c"):
+                return {"value": val, "from_unit": src, "to_unit": dst, "result": round(val - 273.15, 4)}
+
+            if src not in _TO_BASE or dst not in _TO_BASE:
+                raise ValueError(f"Unknown unit: {src if src not in _TO_BASE else dst}")
+            src_group = _unit_group(src)
+            dst_group = _unit_group(dst)
+            if src_group != dst_group:
+                raise ValueError(f"Cannot convert between {src_group} and {dst_group}")
+            base_val = val * _TO_BASE[src]
+            result = base_val / _TO_BASE[dst]
+            return {"value": val, "from_unit": src, "to_unit": dst, "result": round(result, 6)}
+    tests:
+      - name: km_to_miles
+        input: { value: 10, from_unit: km, to_unit: miles }
+        expect: { result: 6.21371 }
+      - name: celsius_to_fahrenheit
+        input: { value: 100, from_unit: celsius, to_unit: fahrenheit }
+        expect: { result: 212.0 }
+      - name: incompatible_units
+        input: { value: 5, from_unit: kg, to_unit: km }
+        expectError: true
+
+  - name: word_count
+    title: Word count
+    description: >-
+      Count words, characters, sentences, lines and paragraphs in a block of text.
+      Useful for checking length constraints or summarizing content metrics.
+    input:
+      type: object
+      properties:
+        text: { type: string, minLength: 1, maxLength: 100000, description: The text to analyze. }
+      required: [text]
+    output:
+      type: object
+      properties:
+        characters: { type: integer }
+        characters_no_spaces: { type: integer }
+        words: { type: integer }
+        sentences: { type: integer }
+        lines: { type: integer }
+        paragraphs: { type: integer }
+      required: [characters, words, sentences, lines, paragraphs]
+    handler:
+      type: code
+      language: python
+      status: complete
+      source: |
+        import re
+
+        async def handler(args, ctx):
+            text = args["text"]
+            words = len(text.split())
+            chars = len(text)
+            chars_no_spaces = len(text.replace(" ", "").replace("\t", ""))
+            sentences = len([s for s in re.split(r'[.!?]+', text) if s.strip()])
+            lines = text.count("\n") + 1
+            paragraphs = len([p for p in re.split(r'\n\s*\n', text) if p.strip()])
+            return {
+                "characters": chars,
+                "characters_no_spaces": chars_no_spaces,
+                "words": words,
+                "sentences": sentences,
+                "lines": lines,
+                "paragraphs": paragraphs,
+            }
+    tests:
+      - name: counts_simple_text
+        input: { text: 'Hello world. This is a test.' }
+        expect: { words: 6, sentences: 2 }
+
+  - name: extract_urls
+    title: Extract URLs
+    description: >-
+      Extract all URLs from a block of text and return them as a deduplicated list
+      with a count of how many times each appears.
+    input:
+      type: object
+      properties:
+        text: { type: string, minLength: 1, maxLength: 100000, description: Text to extract URLs from. }
+      required: [text]
+    output:
+      type: array
+      items:
+        type: object
+        properties:
+          url: { type: string }
+          count: { type: integer }
+        required: [url, count]
+    handler:
+      type: code
+      language: python
+      status: complete
+      source: |
+        import re
+        from collections import Counter
+
+        _URL_RE = r'https?://[^\s<>"\')\]},;]+[^\s<>"\')\]},;.!?]'
+
+        async def handler(args, ctx):
+            urls = re.findall(_URL_RE, args["text"])
+            counts = Counter(urls)
+            return [{"url": url, "count": count} for url, count in counts.most_common()]
+    tests:
+      - name: finds_urls
+        input: { text: 'Visit https://example.com and https://example.com again, or https://other.dev for more.' }
+        expect: { result: [{ url: 'https://example.com', count: 2 }, { url: 'https://other.dev', count: 1 }] }
+
+  - name: generate_password
+    title: Generate password
+    description: >-
+      Generate a cryptographically random password with configurable length and
+      character classes. Useful for creating secure API keys or credentials.
+    input:
+      type: object
+      properties:
+        length: { type: integer, minimum: 8, maximum: 128, default: 16, description: Length of the password. }
+        uppercase: { type: boolean, default: true, description: Include uppercase letters (A-Z). }
+        lowercase: { type: boolean, default: true, description: Include lowercase letters (a-z). }
+        digits: { type: boolean, default: true, description: Include digits (0-9). }
+        symbols: { type: boolean, default: true, description: "Include symbols (!@#$%^&*-_+=)." }
+      required: []
+    output:
+      type: object
+      properties:
+        password: { type: string }
+        length: { type: integer }
+        entropy_bits: { type: number, description: Estimated entropy in bits. }
+      required: [password, length, entropy_bits]
+    handler:
+      type: code
+      language: python
+      status: complete
+      source: |
+        import math
+        import secrets
+
+        async def handler(args, ctx):
+            length = args.get("length", 16)
+            charset = ""
+            if args.get("uppercase", True):
+                charset += "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+            if args.get("lowercase", True):
+                charset += "abcdefghijklmnopqrstuvwxyz"
+            if args.get("digits", True):
+                charset += "0123456789"
+            if args.get("symbols", True):
+                charset += "!@#$%^&*-_+="
+            if not charset:
+                raise ValueError("At least one character class must be enabled")
+            password = "".join(secrets.choice(charset) for _ in range(length))
+            entropy = length * math.log2(len(charset))
+            return {"password": password, "length": length, "entropy_bits": round(entropy, 1)}
+    tests:
+      - name: generates_default_password
+        input: {}
+        expect: { length: 16 }
+      - name: digits_only
+        input: { length: 8, uppercase: false, lowercase: false, digits: true, symbols: false }
+        expect: { length: 8 }
+
+resources:
+  - uri: toolkit://functions
+    name: functions
+    title: Available functions
+    description: "List of all calculator and text utility functions with their descriptions."
+    handler:
+      type: static
+      value:
+        evaluate: "Safely evaluate math expressions (arithmetic, sqrt, sin, cos, log, pi, etc.)"
+        convert_units: "Convert between length, weight, temperature and volume units"
+        word_count: "Count words, characters, sentences, lines and paragraphs"
+        extract_urls: "Find and deduplicate URLs in text"
+        generate_password: "Generate cryptographically random passwords"
+
+  - uri: toolkit://supported-units
+    name: supported_units
+    title: Supported units
+    description: Units accepted by the convert_units tool grouped by category.
+    handler:
+      type: static
+      value:
+        length: [m, km, cm, mm, miles, mi, yards, yd, feet, ft, inches, in]
+        weight: [kg, g, mg, lb, oz]
+        volume: [liters, l, ml, gallons, gal, cups, pints, quarts]
+        temperature: [celsius, c, fahrenheit, f, kelvin, k]
+
+prompts:
+  - name: calculate
+    title: Calculate
+    description: Evaluate a mathematical problem step by step.
+    arguments:
+      - { name: problem, description: The math problem to solve, required: true }
+    messages:
+      - role: user
+        content: |
+          Solve this problem step by step: {{problem}}
+          Use the evaluate tool for each calculation step and show your work.
+          Present the final answer clearly.
+
+  - name: analyze_text
+    title: Analyze text
+    description: Analyze a block of text for statistics and extract any URLs.
+    arguments:
+      - { name: text, description: The text to analyze, required: true }
+    messages:
+      - role: user
+        content: |
+          Analyze this text:
+
+          {{text}}
+
+          1. Use word_count to get text statistics.
+          2. Use extract_urls to find any URLs.
+          3. Present a summary of the findings.

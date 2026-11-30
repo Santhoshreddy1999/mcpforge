@@ -1,0 +1,6 @@
+name: Business management
+description: Manage customers, invoices and payments in a PostgreSQL accounting database — search customers, create invoices, record payments with approval, and run an aging report.
+category: database
+difficulty: intermediate
+order: 70
+tags: [postgres, sql, invoicing, payments, accounting]

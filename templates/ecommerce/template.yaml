@@ -1,0 +1,6 @@
+name: E-commerce store
+description: Search products, manage shopping carts in Redis and place orders in PostgreSQL — a multi-integration MCP server combining a product catalog with ephemeral cart state.
+category: database
+difficulty: advanced
+order: 80
+tags: [postgres, redis, ecommerce, multi-integration, carts]

@@ -1,0 +1,6 @@
+name: Custom app (Python code)
+description: A calculator and text utility MCP server using Python code handlers — demonstrates the CodeHandler pattern with typed input/output schemas and real implementations.
+category: code
+difficulty: advanced
+order: 100
+tags: [python, code-handler, calculator, text-utility, custom]

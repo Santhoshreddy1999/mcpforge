@@ -1,0 +1,368 @@
+# E-commerce template: a product catalog in PostgreSQL with shopping carts in Redis.
+# Demonstrates a multi-integration server: SQL for durable product and order data,
+# Redis for ephemeral cart state with TTL.
+#
+# Point STORE_DB_DSN at PostgreSQL and CARTS_URL at Redis, or start both from the
+# generated docker-compose.dev.yml.
+apiVersion: mcpforge.dev/v1
+kind: MCPServer
+metadata:
+  name: ecommerce-store
+  displayName: E-commerce store
+  description: "Search products, manage shopping carts in Redis, and place orders in PostgreSQL — a multi-integration MCP server."
+  version: 0.1.0
+  domain: E-commerce
+  tags: [postgres, redis, ecommerce, carts, orders]
+runtime:
+  language: python
+  transports: [stdio, streamable-http]
+auth:
+  type: api_key
+integrations:
+  - id: store_db
+    type: postgres
+    name: Store database
+    description: PostgreSQL database with products, categories and orders.
+    readOnly: false
+    statementTimeoutMs: 10000
+  - id: carts
+    type: redis
+    name: Cart store
+    description: Redis store for ephemeral shopping carts. Each cart is a hash at cart:<session_id>.
+    keyPrefix: "cart:"
+    readOnly: false
+tools:
+  - name: search_products
+    title: Search products
+    description: >-
+      Search the product catalog by name or description fragment and optional category.
+      Returns in-stock products with price and available quantity.
+    input:
+      type: object
+      properties:
+        query: { type: string, minLength: 1, maxLength: 100, description: Text the product name or description must contain (case-insensitive). }
+        category: { type: string, maxLength: 60, description: "Exact category name, for example \"Electronics\" or \"Books\"." }
+        in_stock_only: { type: boolean, default: true, description: Only return products with stock greater than zero. }
+        limit: { type: integer, minimum: 1, maximum: 100, default: 20, description: Maximum number of products to return. }
+      required: [query]
+    output:
+      type: array
+      items:
+        type: object
+        properties:
+          sku: { type: string }
+          name: { type: string }
+          description: { type: string }
+          category: { type: string }
+          price: { type: number }
+          stock: { type: integer }
+        required: [sku, name, price, stock]
+    handler:
+      type: sql
+      integration: store_db
+      statement: |
+        SELECT p.sku, p.name, p.description, c.name AS category,
+               p.price::float AS price, p.stock
+        FROM products p
+        LEFT JOIN categories c ON c.id = p.category_id
+        WHERE (strpos(lower(p.name), lower(CAST(:query AS TEXT))) > 0
+               OR strpos(lower(COALESCE(p.description, '')), lower(CAST(:query AS TEXT))) > 0)
+          AND (CAST(:category AS TEXT) IS NULL OR c.name = CAST(:category AS TEXT))
+          AND (NOT CAST(:in_stock_only AS BOOLEAN) OR p.stock > 0)
+        ORDER BY p.name
+        LIMIT :limit
+      maxRows: 100
+    tests:
+      - name: finds_laptop
+        input: { query: laptop }
+        mock: { rows: [{ sku: ELEC-LAP-01, name: Laptop Pro 15, description: 15-inch laptop, category: Electronics, price: 1299.99, stock: 15 }] }
+        expect: { result: [{ sku: ELEC-LAP-01, price: 1299.99 }] }
+
+  - name: get_product
+    title: Get product
+    description: Get one product by SKU with its full description and stock level.
+    input:
+      type: object
+      properties:
+        sku: { type: string, pattern: '^[A-Z0-9][A-Z0-9-]{2,31}$', description: "Product SKU, for example ELEC-LAP-01." }
+      required: [sku]
+    output:
+      type: object
+      properties:
+        sku: { type: string }
+        name: { type: string }
+        description: { type: string }
+        category: { type: string }
+        price: { type: number }
+        stock: { type: integer }
+      required: [sku, name, price, stock]
+    handler:
+      type: sql
+      integration: store_db
+      mode: one
+      statement: |
+        SELECT p.sku, p.name, p.description, c.name AS category,
+               p.price::float AS price, p.stock
+        FROM products p
+        LEFT JOIN categories c ON c.id = p.category_id
+        WHERE p.sku = :sku
+
+  - name: cart_get
+    title: Get cart
+    description: Retrieve all items in a shopping cart by session ID. Returns an empty object if the cart does not exist.
+    input:
+      type: object
+      properties:
+        session_id: { type: string, minLength: 1, maxLength: 64, pattern: '^[a-zA-Z0-9_-]+$', description: Session identifier for the cart. }
+      required: [session_id]
+    output:
+      type: object
+      properties:
+        items: { type: object, description: "Map of SKU to quantity as strings." }
+    handler:
+      type: redis
+      integration: carts
+      command: hgetall
+      key: '{session_id}'
+    tests:
+      - name: returns_cart_contents
+        input: { session_id: sess-abc }
+        mock: { value: { ELEC-LAP-01: '1', BOOK-PY-01: '2' } }
+        expect: { result: { ELEC-LAP-01: '1', BOOK-PY-01: '2' } }
+
+  - name: cart_add
+    title: Add to cart
+    description: Add a product to a shopping cart or update its quantity. The cart expires after 24 hours of inactivity.
+    operation: write
+    approval: { status: pending, note: Sets one hash field and refreshes the TTL on the cart key. }
+    input:
+      type: object
+      properties:
+        session_id: { type: string, minLength: 1, maxLength: 64, pattern: '^[a-zA-Z0-9_-]+$', description: Session identifier. }
+        sku: { type: string, pattern: '^[A-Z0-9][A-Z0-9-]{2,31}$', description: Product SKU to add. }
+        quantity: { type: integer, minimum: 1, maximum: 100, default: 1, description: Quantity to set for this item. }
+      required: [session_id, sku]
+    output:
+      type: object
+      properties:
+        result: { type: integer, description: Number of fields added (0 if the field already existed and was updated). }
+    handler:
+      type: redis
+      integration: carts
+      command: hset
+      key: '{session_id}'
+      field: '{sku}'
+      value: '{quantity}'
+      ttlSeconds: 86400
+    access: { scopes: [store:write] }
+    tests:
+      - name: adds_item_to_cart
+        input: { session_id: sess-abc, sku: ELEC-LAP-01, quantity: 1 }
+        mock: { value: 1 }
+        expect: { result: 1 }
+
+  - name: cart_remove
+    title: Remove from cart
+    description: Remove a product from a shopping cart.
+    operation: write
+    approval: { status: pending, note: Removes one field from a cart hash. }
+    input:
+      type: object
+      properties:
+        session_id: { type: string, minLength: 1, maxLength: 64, pattern: '^[a-zA-Z0-9_-]+$', description: Session identifier. }
+        sku: { type: string, pattern: '^[A-Z0-9][A-Z0-9-]{2,31}$', description: Product SKU to remove. }
+      required: [session_id, sku]
+    output:
+      type: object
+      properties:
+        result: { type: integer, description: Number of fields removed (0 if the item was not in the cart). }
+    handler:
+      type: redis
+      integration: carts
+      command: hdel
+      key: '{session_id}'
+      field: '{sku}'
+    access: { scopes: [store:write] }
+    tests:
+      - name: removes_item
+        input: { session_id: sess-abc, sku: BOOK-PY-01 }
+        mock: { value: 1 }
+        expect: { result: 1 }
+
+  - name: place_order
+    title: Place order
+    description: >-
+      Place an order for the items currently in a cart. Validates stock, decrements
+      inventory, creates the order and clears the cart. The cart_items argument is a
+      JSON object mapping SKU to quantity as returned by cart_get.
+    operation: write
+    approval: { status: pending, note: Inserts an order with line items and decrements product stock. }
+    input:
+      type: object
+      properties:
+        customer_email: { type: string, format: email, description: Email address of the customer placing the order. }
+        cart_items: { type: string, minLength: 2, maxLength: 10000, description: "JSON object of SKU to quantity, for example {\"ELEC-LAP-01\": 1}." }
+      required: [customer_email, cart_items]
+    output:
+      type: object
+      properties:
+        order_id: { type: integer }
+        customer_email: { type: string }
+        total: { type: number }
+        item_count: { type: integer }
+      required: [order_id, total]
+    handler:
+      type: sql
+      integration: store_db
+      mode: one
+      statement: |
+        WITH cart AS (
+          SELECT (item->>'sku') AS sku, (item->>'qty')::int AS qty
+          FROM json_array_elements(
+            (SELECT json_agg(json_build_object('sku', key, 'qty', value::int))
+             FROM json_each_text(CAST(:cart_items AS JSON)))
+          ) AS item
+        ), stock_check AS (
+          SELECT c.sku, c.qty, p.id AS product_id, p.price, p.stock
+          FROM cart c
+          JOIN products p ON p.sku = c.sku
+          WHERE p.stock >= c.qty
+        ), new_order AS (
+          INSERT INTO orders (customer_email, status, total, item_count)
+          SELECT CAST(:customer_email AS TEXT), 'confirmed',
+                 SUM(sc.price * sc.qty)::float,
+                 SUM(sc.qty)::int
+          FROM stock_check sc
+          HAVING COUNT(*) = (SELECT COUNT(*) FROM cart)
+          RETURNING id, customer_email, total::float, item_count
+        ), order_lines AS (
+          INSERT INTO order_lines (order_id, product_id, sku, quantity, unit_price, amount)
+          SELECT no.id, sc.product_id, sc.sku, sc.qty, sc.price::float, (sc.price * sc.qty)::float
+          FROM new_order no, stock_check sc
+          RETURNING product_id, quantity
+        ), stock_update AS (
+          UPDATE products SET stock = products.stock - ol.quantity
+          FROM order_lines ol WHERE products.id = ol.product_id
+        )
+        SELECT no.id AS order_id, no.customer_email, no.total, no.item_count
+        FROM new_order no
+    access: { scopes: [store:write] }
+    tests:
+      - name: places_order
+        input: { customer_email: alice@example.com, cart_items: '{"ELEC-LAP-01": 1}' }
+        mock: { rows: [{ order_id: 1, customer_email: alice@example.com, total: 1299.99, item_count: 1 }] }
+        expect: { order_id: 1, total: 1299.99 }
+
+resources:
+  - uri: store://categories
+    name: categories
+    title: Product categories
+    description: Product categories with the number of in-stock products in each.
+    handler:
+      type: sql
+      integration: store_db
+      statement: |
+        SELECT c.name AS category, COUNT(p.id) FILTER (WHERE p.stock > 0)::int AS products_in_stock
+        FROM categories c
+        LEFT JOIN products p ON p.category_id = c.id
+        GROUP BY c.id ORDER BY c.name
+  - uri: store://products/{sku}
+    name: product_card
+    title: Product card
+    description: One product with price, stock and category addressed by SKU.
+    handler:
+      type: sql
+      integration: store_db
+      mode: one
+      statement: |
+        SELECT p.sku, p.name, p.description, c.name AS category,
+               p.price::float AS price, p.stock
+        FROM products p
+        LEFT JOIN categories c ON c.id = p.category_id
+        WHERE p.sku = :sku
+
+prompts:
+  - name: shopping_assistant
+    title: Shopping assistant
+    description: Help a customer find products and build a cart.
+    arguments:
+      - { name: session_id, description: Cart session identifier, required: true }
+      - { name: request, description: What the customer is looking for, required: true }
+    messages:
+      - role: user
+        content: |
+          Help me shop. My session is {{session_id}} and I am looking for: {{request}}.
+          1. Use search_products to find matching items.
+          2. Present the top results with name, price and stock.
+          3. When I confirm, use cart_add to add items to my cart.
+          4. Use cart_get to show the current cart contents at any time.
+          Do not place an order until I confirm.
+
+  - name: order_summary
+    title: Order summary
+    description: Review the cart and confirm the order total before placing it.
+    arguments:
+      - { name: session_id, description: Cart session identifier, required: true }
+      - { name: customer_email, description: Customer email for the order, required: true }
+    messages:
+      - role: user
+        content: |
+          Review my cart (session {{session_id}}) before I place an order as {{customer_email}}.
+          1. Use cart_get to retrieve the cart.
+          2. For each SKU, use get_product to look up the name, price and stock.
+          3. Present a summary table with line totals and an order total.
+          4. Only call place_order after I confirm.
+
+devFixtures:
+  sql:
+    store_db: |
+      CREATE TABLE categories (
+        id SERIAL PRIMARY KEY,
+        name TEXT NOT NULL UNIQUE
+      );
+      CREATE TABLE products (
+        id SERIAL PRIMARY KEY,
+        sku TEXT NOT NULL UNIQUE,
+        name TEXT NOT NULL,
+        description TEXT,
+        category_id INTEGER REFERENCES categories(id),
+        price NUMERIC(10,2) NOT NULL CHECK (price >= 0),
+        stock INTEGER NOT NULL DEFAULT 0 CHECK (stock >= 0),
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      );
+      CREATE TABLE orders (
+        id SERIAL PRIMARY KEY,
+        customer_email TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'confirmed' CHECK (status IN ('confirmed', 'shipped', 'delivered', 'cancelled')),
+        total NUMERIC(12,2) NOT NULL,
+        item_count INTEGER NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+      );
+      CREATE TABLE order_lines (
+        id SERIAL PRIMARY KEY,
+        order_id INTEGER NOT NULL REFERENCES orders(id),
+        product_id INTEGER NOT NULL REFERENCES products(id),
+        sku TEXT NOT NULL,
+        quantity INTEGER NOT NULL CHECK (quantity > 0),
+        unit_price NUMERIC(10,2) NOT NULL,
+        amount NUMERIC(12,2) NOT NULL
+      );
+      CREATE INDEX idx_products_category ON products (category_id);
+      CREATE INDEX idx_order_lines_order ON order_lines (order_id);
+
+      INSERT INTO categories (name) VALUES
+        ('Electronics'), ('Books'), ('Home & Garden'), ('Sports');
+
+      INSERT INTO products (sku, name, description, category_id, price, stock) VALUES
+        ('ELEC-LAP-01', 'Laptop Pro 15', '15-inch laptop with 16 GB RAM and 512 GB SSD', 1, 1299.99, 15),
+        ('ELEC-HEAD-01', 'Wireless Headphones', 'Noise-cancelling over-ear headphones', 1, 199.99, 42),
+        ('ELEC-CHG-01', 'USB-C Charger 65W', 'GaN charger with two USB-C ports', 1, 39.99, 120),
+        ('BOOK-PY-01', 'Python in Practice', 'Advanced Python programming patterns', 2, 49.99, 80),
+        ('BOOK-ML-01', 'Machine Learning Fundamentals', 'Introduction to ML with hands-on examples', 2, 59.99, 55),
+        ('HOME-LAMP-01', 'Desk Lamp LED', 'Adjustable LED desk lamp with USB charging port', 3, 34.99, 65),
+        ('HOME-MUG-01', 'Ceramic Mug Set (4)', 'Set of four 350 ml ceramic mugs', 3, 24.99, 200),
+        ('SPRT-MAT-01', 'Yoga Mat 6mm', 'Non-slip yoga mat in dark blue', 4, 29.99, 90),
+        ('SPRT-BALL-01', 'Basketball Official', 'Official size and weight basketball', 4, 44.99, 30);
+  redis:
+    carts:
+      sess-demo: { ELEC-LAP-01: '1', BOOK-PY-01: '2' }

@@ -1,0 +1,216 @@
+# AI agent template: an LLM-powered assistant with Redis-backed session memory.
+# Demonstrates LLM integration with persistent memory using Redis lists.
+#
+# Set BRAIN_API_KEY to your OpenAI API key (never stored in this manifest).
+# Set MEMORY_URL to your Redis instance.
+apiVersion: mcpforge.dev/v1
+kind: MCPServer
+metadata:
+  name: ai-agent-memory
+  displayName: AI agent with memory
+  description: "An LLM-powered assistant that remembers facts across turns using Redis-backed memory — ask questions, store and recall facts, and summarize sessions."
+  version: 0.1.0
+  domain: AI assistant
+  tags: [llm, redis, memory, ai-agent]
+runtime:
+  language: python
+  transports: [stdio, streamable-http]
+auth:
+  type: api_key
+integrations:
+  - id: brain
+    type: llm
+    provider: openai
+    model: gpt-4o-mini
+    name: LLM brain
+    description: OpenAI-compatible LLM used for answering questions and summarizing sessions. Set BRAIN_API_KEY.
+    timeoutSeconds: 60
+  - id: memory
+    type: redis
+    name: Session memory
+    description: Redis store for per-session memory. Facts are stored in lists at mem:<session_id>.
+    keyPrefix: "mem:"
+    readOnly: false
+tools:
+  - name: ask
+    title: Ask the AI
+    description: >-
+      Ask a question and get an answer from the LLM. Optionally provide a session ID
+      to include remembered facts as context. The AI is instructed to be helpful,
+      concise and factual.
+    input:
+      type: object
+      properties:
+        question: { type: string, minLength: 1, maxLength: 4000, description: The question to ask. }
+        session_id: { type: string, maxLength: 64, pattern: '^[a-zA-Z0-9_-]+$', description: "Session ID to load remembered facts from (optional)." }
+      required: [question]
+    output: { type: string, description: "The AI's response." }
+    handler:
+      type: llm
+      integration: brain
+      system: >-
+        You are a helpful, concise and factual assistant. When the user provides
+        remembered facts below, use them as context for your answer. If you do not
+        know the answer, say so rather than guessing.
+      prompt: |
+        {{#session_id}}Remembered facts for this session:
+        {{session_id}}
+        ---
+        {{/session_id}}
+        Question: {{question}}
+      maxTokens: 2048
+      temperature: 0.3
+    tests:
+      - name: answers_a_question
+        input: { question: 'What is the capital of France?' }
+        mock: { text: 'The capital of France is Paris.' }
+        expect: { result: 'The capital of France is Paris.' }
+
+  - name: remember
+    title: Remember a fact
+    description: >-
+      Store a fact in session memory so the AI can recall it later. Facts are stored
+      as a Redis list and expire after 24 hours of inactivity.
+    operation: write
+    approval: { status: pending, note: Pushes one value to a Redis list and refreshes its TTL. }
+    input:
+      type: object
+      properties:
+        session_id: { type: string, minLength: 1, maxLength: 64, pattern: '^[a-zA-Z0-9_-]+$', description: Session identifier. }
+        fact: { type: string, minLength: 1, maxLength: 2000, description: "The fact to remember, for example \"User prefers metric units\"." }
+      required: [session_id, fact]
+    output:
+      type: object
+      properties:
+        result: { type: integer, description: Length of the memory list after adding this fact. }
+    handler:
+      type: redis
+      integration: memory
+      command: lpush
+      key: '{session_id}'
+      value: '{fact}'
+      ttlSeconds: 86400
+    access: { scopes: [agent:write] }
+    tests:
+      - name: stores_a_fact
+        input: { session_id: sess-001, fact: User prefers metric units }
+        mock: { value: 3 }
+        expect: { result: 3 }
+
+  - name: recall
+    title: Recall facts
+    description: >-
+      Retrieve remembered facts for a session, most recently added first. Returns
+      an empty list if no facts have been stored.
+    input:
+      type: object
+      properties:
+        session_id: { type: string, minLength: 1, maxLength: 64, pattern: '^[a-zA-Z0-9_-]+$', description: Session identifier. }
+        limit: { type: integer, minimum: 1, maximum: 200, default: 50, description: Maximum number of facts to retrieve. }
+      required: [session_id]
+    output:
+      type: array
+      items: { type: string }
+    handler:
+      type: redis
+      integration: memory
+      command: lrange
+      key: '{session_id}'
+      start: 0
+      stop: 49
+    tests:
+      - name: retrieves_facts
+        input: { session_id: sess-001 }
+        mock: { value: ['User prefers metric units', 'User is in Berlin'] }
+        expect: { result: ['User prefers metric units', 'User is in Berlin'] }
+
+  - name: summarize_session
+    title: Summarize session
+    description: >-
+      Summarize all remembered facts in a session into a brief paragraph using the LLM.
+      Useful for creating a session handover or audit trail.
+    input:
+      type: object
+      properties:
+        session_id: { type: string, minLength: 1, maxLength: 64, pattern: '^[a-zA-Z0-9_-]+$', description: Session identifier. }
+      required: [session_id]
+    output: { type: string, description: "A summary paragraph of the session's remembered facts." }
+    handler:
+      type: llm
+      integration: brain
+      system: >-
+        You are a summarizer. Given a list of facts from a session, produce a concise
+        paragraph that captures the key information. Do not add information that is
+        not in the facts.
+      prompt: |
+        Summarize the following session facts into one or two paragraphs:
+
+        {{session_id}}
+      maxTokens: 1024
+      temperature: 0.2
+    tests:
+      - name: summarizes_facts
+        input: { session_id: sess-001 }
+        mock: { text: "The user is based in Berlin and prefers metric units." }
+        expect: { result: "The user is based in Berlin and prefers metric units." }
+
+resources:
+  - uri: agent://sessions/{session_id}
+    name: session_facts
+    title: Session facts
+    description: The remembered facts for one session as a JSON list.
+    handler:
+      type: redis
+      integration: memory
+      command: lrange
+      key: '{session_id}'
+      start: 0
+      stop: 199
+  - uri: agent://capabilities
+    name: capabilities
+    title: Agent capabilities
+    description: What this AI agent can do.
+    handler:
+      type: static
+      value:
+        ask: Ask questions with optional session context.
+        remember: Store facts in session memory (24h TTL).
+        recall: Retrieve stored facts for a session.
+        summarize_session: Summarize all facts in a session.
+
+prompts:
+  - name: research_topic
+    title: Research a topic
+    description: Research a topic and remember the key findings for later.
+    arguments:
+      - { name: topic, description: What to research, required: true }
+      - { name: session_id, description: Session to store findings in, required: true }
+    messages:
+      - role: user
+        content: |
+          Research "{{topic}}" for session {{session_id}}.
+          1. Use ask to get information about the topic.
+          2. Use remember to store each key finding as a separate fact.
+          3. Use recall to verify what was stored.
+          Present the findings and confirm what was remembered.
+
+  - name: session_handover
+    title: Session handover
+    description: Create a handover summary from one session's memory.
+    arguments:
+      - { name: session_id, description: Session to summarize, required: true }
+    messages:
+      - role: user
+        content: |
+          Prepare a handover for session {{session_id}}.
+          1. Use recall to retrieve all remembered facts.
+          2. Use summarize_session to create a summary.
+          Present both the raw facts and the summary.
+
+devFixtures:
+  redis:
+    memory:
+      demo-session:
+        - User is based in Berlin
+        - User prefers dark mode
+        - Project deadline is 2026-12-15
