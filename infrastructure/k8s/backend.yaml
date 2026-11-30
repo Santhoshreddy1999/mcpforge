@@ -1,0 +1,93 @@
+# Management backend. Sensitive values come from the mcpforge-secrets Secret (see secrets.example.yaml).
+apiVersion: v1
+kind: Service
+metadata:
+  name: backend
+  namespace: mcpforge
+  labels:
+    app.kubernetes.io/name: backend
+    app.kubernetes.io/part-of: mcpforge
+spec:
+  type: ClusterIP
+  ports:
+    - name: http
+      port: 8090
+      targetPort: 8090
+  selector:
+    app.kubernetes.io/name: backend
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: backend
+  namespace: mcpforge
+  labels:
+    app.kubernetes.io/name: backend
+    app.kubernetes.io/part-of: mcpforge
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: backend
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: backend
+        app.kubernetes.io/part-of: mcpforge
+    spec:
+      containers:
+        - name: backend
+          image: mcpforge-backend:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 8090
+          env:
+            - name: MCPFORGE_DB_URL
+              value: jdbc:postgresql://postgres:5432/mcpforge
+            - name: MCPFORGE_DB_USER
+              value: mcpforge
+            - name: MCPFORGE_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: mcpforge-secrets
+                  key: MCPFORGE_DB_PASSWORD
+            - name: MCPFORGE_REDIS_URL
+              value: redis://redis:6379
+            - name: MCPFORGE_JWT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: mcpforge-secrets
+                  key: MCPFORGE_JWT_SECRET
+            - name: MCPFORGE_ENCRYPTION_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: mcpforge-secrets
+                  key: MCPFORGE_ENCRYPTION_KEY
+            - name: GENERATOR_INTERNAL_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: mcpforge-secrets
+                  key: GENERATOR_INTERNAL_TOKEN
+            - name: RUNTIME_INTERNAL_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: mcpforge-secrets
+                  key: RUNTIME_INTERNAL_TOKEN
+            - name: MCPFORGE_GENERATOR_URL
+              value: http://generator:8091
+            - name: MCPFORGE_RUNTIME_URL
+              value: http://runtime:8092
+            - name: MCPFORGE_CORS_ORIGINS
+              value: http://localhost:4310
+          readinessProbe:
+            httpGet:
+              path: /actuator/health/readiness
+              port: 8090
+            initialDelaySeconds: 30
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /actuator/health/liveness
+              port: 8090
+            initialDelaySeconds: 60
+            periodSeconds: 20

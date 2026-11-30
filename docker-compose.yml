@@ -1,0 +1,154 @@
+# Local MCPForge stack. Copy .env.example to .env and set MCPFORGE_JWT_SECRET / MCPFORGE_ENCRYPTION_KEY
+# (and optional internal tokens) before the first start.
+
+name: mcpforge
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-mcpforge}
+      POSTGRES_USER: ${POSTGRES_USER:-mcpforge}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    ports:
+      - "55432:5432"
+    volumes:
+      - mcpforge-postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-mcpforge} -d ${POSTGRES_DB:-mcpforge}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "56379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  generator:
+    build:
+      context: .
+      dockerfile: generator/Dockerfile
+    environment:
+      GENERATOR_INTERNAL_TOKEN: ${GENERATOR_INTERNAL_TOKEN:-}
+      MCPFORGE_TEMPLATES_DIR: /app/templates
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+    ports:
+      - "8091:8091"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8091/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+  runtime:
+    build:
+      context: mcp-runtime
+      dockerfile: Dockerfile
+    environment:
+      RUNTIME_INTERNAL_TOKEN: ${RUNTIME_INTERNAL_TOKEN:-}
+      RUNTIME_DRIVER: ${RUNTIME_DRIVER:-docker}
+      RUNTIME_SANDBOX_NETWORK: ${RUNTIME_SANDBOX_NETWORK:-mcpforge-sandbox}
+      RUNTIME_DEFAULT_MEMORY_MB: ${RUNTIME_DEFAULT_MEMORY_MB:-512}
+      RUNTIME_DEFAULT_CPUS: ${RUNTIME_DEFAULT_CPUS:-1.0}
+      RUNTIME_ALLOW_UNSAFE_PROCESS_DRIVER: ${RUNTIME_ALLOW_UNSAFE_PROCESS_DRIVER:-false}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+    ports:
+      - "8092:8092"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    networks:
+      - default
+      - sandbox
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8092/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+  backend:
+    build:
+      context: backend
+      dockerfile: Dockerfile
+    environment:
+      SPRING_PROFILES_ACTIVE: ${SPRING_PROFILES_ACTIVE:-dev}
+      MCPFORGE_DB_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:-mcpforge}
+      MCPFORGE_DB_USER: ${POSTGRES_USER:-mcpforge}
+      MCPFORGE_DB_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      MCPFORGE_REDIS_URL: redis://redis:6379
+      MCPFORGE_JWT_SECRET: ${MCPFORGE_JWT_SECRET:-}
+      MCPFORGE_ENCRYPTION_KEY: ${MCPFORGE_ENCRYPTION_KEY:-}
+      MCPFORGE_CORS_ORIGINS: ${MCPFORGE_CORS_ORIGINS:-http://localhost:4310}
+      MCPFORGE_REGISTRATION_ENABLED: ${MCPFORGE_REGISTRATION_ENABLED:-true}
+      MCPFORGE_DEMO_SEED: ${MCPFORGE_DEMO_SEED:-false}
+      MCPFORGE_ALLOW_PRIVATE_NETWORKS: ${MCPFORGE_ALLOW_PRIVATE_NETWORKS:-false}
+      MCPFORGE_GENERATOR_URL: http://generator:8091
+      MCPFORGE_RUNTIME_URL: http://runtime:8092
+      GENERATOR_INTERNAL_TOKEN: ${GENERATOR_INTERNAL_TOKEN:-}
+      RUNTIME_INTERNAL_TOKEN: ${RUNTIME_INTERNAL_TOKEN:-}
+      MCPFORGE_TELEMETRY_URL: http://backend:8090/api/v1/ingest/executions
+    ports:
+      - "8090:8090"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      generator:
+        condition: service_healthy
+      runtime:
+        condition: service_healthy
+
+  frontend:
+    build:
+      context: frontend
+      dockerfile: Dockerfile
+    environment:
+      BACKEND_URL: http://backend:8090
+    ports:
+      - "4310:8080"
+    depends_on:
+      - backend
+
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --web.enable-lifecycle
+    ports:
+      - "9391:9090"
+    volumes:
+      - ./infrastructure/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - mcpforge-prometheus:/prometheus
+
+  grafana:
+    image: grafana/grafana:11.3.1
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    ports:
+      - "3301:3000"
+    volumes:
+      - ./infrastructure/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./infrastructure/grafana/dashboards:/etc/grafana/dashboards:ro
+      - mcpforge-grafana:/var/lib/grafana
+    depends_on:
+      - prometheus
+
+networks:
+  sandbox:
+    name: mcpforge-sandbox
+
+volumes:
+  mcpforge-postgres:
+  mcpforge-prometheus:
+  mcpforge-grafana:

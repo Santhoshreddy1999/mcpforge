@@ -1,0 +1,22 @@
+# MCPForge Prometheus scrape config for local Docker Compose.
+# Targets use Compose service names on the default bridge network.
+
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+scrape_configs:
+  - job_name: mcpforge-backend
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: ["backend:8090"]
+
+  - job_name: mcpforge-generator
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["generator:8091"]
+
+  - job_name: mcpforge-runtime
+    metrics_path: /metrics
+    static_configs:
+      - targets: ["runtime:8092"]

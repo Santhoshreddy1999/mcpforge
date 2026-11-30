@@ -1,0 +1,93 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  detect:
+    runs-on: ubuntu-latest
+    outputs:
+      generator: ${{ steps.flags.outputs.generator }}
+      backend: ${{ steps.flags.outputs.backend }}
+      frontend: ${{ steps.flags.outputs.frontend }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: flags
+        run: |
+          echo "generator=$([ -d generator ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          echo "backend=$([ -d backend ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          echo "frontend=$([ -d frontend ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
+  generator:
+    needs: detect
+    if: needs.detect.outputs.generator == 'true'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: generator
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install uv
+        run: pip install uv
+      - name: Sync dependencies
+        run: uv sync --group dev
+      - name: Ruff
+        run: uv run ruff check .
+      - name: Pytest
+        run: uv run pytest
+
+  backend:
+    needs: detect
+    if: needs.detect.outputs.backend == 'true'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+      - name: Run tests
+        run: |
+          chmod +x mvnw
+          if [ -d src/test ] && find src/test -name '*Test*.java' -o -name '*IT.java' | grep -q .; then
+            ./mvnw -q test
+          else
+            ./mvnw -q -DskipTests package
+          fi
+
+  frontend:
+    needs: detect
+    if: needs.detect.outputs.frontend == 'true'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npm run build
+      - name: Unit tests
+        run: |
+          if node -e "const s=require('./package.json').scripts; process.exit(s.test ? 0 : 1)"; then
+            npm test
+          else
+            echo "No test script; skipping."
+          fi

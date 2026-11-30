@@ -1,0 +1,68 @@
+# Dev-oriented PostgreSQL for MCPForge. For production use a managed database.
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+  namespace: mcpforge
+  labels:
+    app.kubernetes.io/name: postgres
+    app.kubernetes.io/part-of: mcpforge
+spec:
+  type: ClusterIP
+  ports:
+    - name: postgres
+      port: 5432
+      targetPort: 5432
+  selector:
+    app.kubernetes.io/name: postgres
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: postgres
+  namespace: mcpforge
+  labels:
+    app.kubernetes.io/name: postgres
+    app.kubernetes.io/part-of: mcpforge
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: postgres
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: postgres
+        app.kubernetes.io/part-of: mcpforge
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:16-alpine
+          ports:
+            - containerPort: 5432
+          env:
+            - name: POSTGRES_DB
+              value: mcpforge
+            - name: POSTGRES_USER
+              value: mcpforge
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: mcpforge-secrets
+                  key: MCPFORGE_DB_PASSWORD
+          readinessProbe:
+            exec:
+              command: ["pg_isready", "-U", "mcpforge", "-d", "mcpforge"]
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            exec:
+              command: ["pg_isready", "-U", "mcpforge", "-d", "mcpforge"]
+            initialDelaySeconds: 30
+            periodSeconds: 20
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql/data
+      volumes:
+        - name: data
+          emptyDir: {}
