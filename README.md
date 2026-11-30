@@ -94,7 +94,7 @@ mcpforge-gen templates init <template-id> -o manifest.yaml
 ├── backend/        Java 21 / Spring Boot — management API, auth, project lifecycle
 ├── frontend/       Angular 22 — dashboard, manifest editor, playground
 ├── generator/      Python 3.12 — CLI + HTTP service: validate, generate, import, draft
-├── runtime/        Python 3.12 — server lifecycle, Docker isolation, MCP inspector
+├── mcp-runtime/    Python 3.12 — server lifecycle, Docker isolation, MCP inspector
 ├── shared/         JSON Schema, example manifests
 ├── templates/      Built-in project templates (6)
 ├── docs/           Architecture, database, API references, guides
