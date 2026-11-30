@@ -27,7 +27,9 @@ from .tests import add_tests
 
 TEMPLATES = "targets/typescript/templates"
 NODE_VERSION = "22"
+SDK_PACKAGE = "@modelcontextprotocol/sdk"
 SDK_VERSION = "^1.32.0"
+SDK_LABEL = f"{SDK_PACKAGE}@{SDK_VERSION}"
 RUNTIME_MODULES = (
     "jsonutil",
     "logs",
@@ -54,7 +56,7 @@ class _Dep:
 
 def dependencies(info: ProjectInfo) -> list[_Dep]:
     deps = [
-        _Dep("@modelcontextprotocol/sdk", SDK_VERSION),
+        _Dep(SDK_PACKAGE, SDK_VERSION),
         _Dep("zod", "^4.6.0"),
         _Dep("express", "^5.3.0"),
     ]
@@ -123,7 +125,7 @@ def profile(info: ProjectInfo) -> LanguageProfile:
     return LanguageProfile(
         language="typescript",
         label="TypeScript",
-        sdk=SDK_VERSION,
+        sdk=SDK_LABEL,
         requirements=["Node.js 20 or newer", "[npm](https://docs.npmjs.com/)"],
         install="npm install",
         test="npx vitest run",
