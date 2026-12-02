@@ -195,7 +195,7 @@ See [database.md](database.md) for the entity-relationship diagram and table not
 * [Management API](api/management-api.md) — public REST API consumed by the frontend and by API keys.
 * [Generator API](api/generator-api.md) — internal.
 * [Runtime API](api/runtime-api.md) — internal.
-* [Manifest reference](manifest.md) — the `mcpforge.dev/v1` specification.
+* [Manifest reference](manifest-reference.md) — the `mcpforge.dev/v1` specification.
 
 ## 10. Technology choices
 

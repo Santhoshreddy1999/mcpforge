@@ -115,6 +115,7 @@ mcpforge-gen templates init <template-id> -o manifest.yaml
 | [Security](docs/security.md) | Approvals, SSRF, injection, isolation, credential handling |
 | [Architecture](docs/architecture.md) | System design, data flow, runtime model |
 | [Database](docs/database.md) | ER diagram, table definitions, indexes |
+| [Diagrams](docs/diagrams.md) | UML class, state and sequence diagrams (Mermaid) |
 | [Generator API](docs/api/generator-api.md) | Internal FastAPI endpoints |
 | [Management API](docs/api/management-api.md) | Public REST API |
 | [Runtime API](docs/api/runtime-api.md) | Server lifecycle, inspector sessions |
